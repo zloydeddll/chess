@@ -7,7 +7,7 @@ class FC_Kit extends ItemBase
 	{
 		super.SetActions();
 		AddAction(ActionTogglePlaceObject);
-		AddAction(ActionDeployObject);
+		AddAction(FC_ActionDeploy);
 	}
 
 	override void OnPlacementComplete(Man player, vector position = "0 0 0", vector orientation = "0 0 0")
@@ -21,6 +21,25 @@ class FC_Kit extends ItemBase
 			board.SetOrientation(orientation);
 			board.RefreshPieces();
 		}
+	}
+}
+
+class FC_ActionDeploy extends ActionDeployObject
+{
+	override bool IsInstant() { return true; }
+	override bool HasProgress() { return false; }
+	override typename GetInputType() { return DefaultActionInput; }
+
+	override void OnStartClient(ActionData action_data)
+	{
+		super.OnStartClient(action_data);
+		OnFinishProgressClient(action_data);
+	}
+
+	override void OnStartServer(ActionData action_data)
+	{
+		super.OnStartServer(action_data);
+		OnFinishProgressServer(action_data);
 	}
 }
 
@@ -331,7 +350,9 @@ class FC_Board extends ItemBase
 		Send(player, ENTER, side);
 		if (solo)
 			Send(player, NOTICE, 5);
-		else if (m_White && m_Black)
+		else if (!m_White || !m_Black)
+			Send(player, NOTICE, 7);
+		else
 		{
 			Send(m_White, NOTICE, 1);
 			Send(m_Black, NOTICE, 1);
@@ -421,8 +442,9 @@ class FC_Board extends ItemBase
 		PlayerBase player;
 		if (GetGame().IsServer() && (rpc_type == CLICK || rpc_type == LEAVE))
 		{
-			if (m_White && sender == m_White.GetIdentity()) player = m_White;
-			else if (m_Black && sender == m_Black.GetIdentity()) player = m_Black;
+			if (!sender) return;
+			if (m_White && m_White.GetIdentity() && sender.GetId() == m_White.GetIdentity().GetId()) player = m_White;
+			else if (m_Black && m_Black.GetIdentity() && sender.GetId() == m_Black.GetIdentity().GetId()) player = m_Black;
 			if (!player) return;
 			if (rpc_type == LEAVE)
 			{
@@ -458,12 +480,13 @@ class FC_Board extends ItemBase
 				case NOTICE:
 					switch (value)
 					{
-						case 1: player.MessageStatus("White moves first. Right click to leave."); break;
+						case 1: player.MessageStatus("Белые ходят первыми. ЛКМ — фигура и клетка. ПКМ — встать."); break;
 						case 2: player.MessageStatus("Check."); break;
 						case 3: player.MessageStatus("Draw."); break;
 						case 4: player.MessageStatus("Checkmate."); break;
 						case 5: player.MessageStatus("Тестовая партия. ПКМ — встать и перейти на другую сторону."); break;
 						case 6: player.MessageStatus("Сейчас ход с другой стороны доски."); break;
+						case 7: player.MessageStatus("Ждём второго игрока. Для игры одному выберите «Тест: сесть одному»."); break;
 					}
 					break;
 			}
@@ -539,6 +562,7 @@ modded class ActionConstructor
 	override void RegisterActions(TTypenameArray actions)
 	{
 		super.RegisterActions(actions);
+		actions.Insert(FC_ActionDeploy);
 		actions.Insert(FC_ActionSit);
 		actions.Insert(FC_ActionSolo);
 		actions.Insert(FC_ActionFold);

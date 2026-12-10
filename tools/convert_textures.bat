@@ -10,8 +10,7 @@ if not exist "%~dp0..\source\textures\*_co.tga" (
   echo No source TGA textures found.
   exit /b 1
 )
-for %%F in ("%~dp0..\source\textures\*_co.tga") do (
+for %%F in ("%~dp0..\source\textures\*_co.tga" "%~dp0..\source\textures\*_ca.tga") do if exist "%%~fF" (
   "%TOOL%" "%%~fF" "%~dp0..\FieldChess\data\%%~nF.paa"
   if errorlevel 1 exit /b 1
 )
-
