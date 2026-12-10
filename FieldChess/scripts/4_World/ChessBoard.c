@@ -34,10 +34,10 @@ modded class Hologram
 
 		for (int i = 0; i < 4; i++)
 		{
-			vector local = "0 0 0";
-			local[0] = -0.212 + (i % 2) * 0.424;
-			local[2] = -0.212 + (i / 2) * 0.424;
-			vector corner = projection.ModelToWorld(local);
+			vector cornerOffset = "0 0 0";
+			cornerOffset[0] = -0.212 + (i % 2) * 0.424;
+			cornerOffset[2] = -0.212 + (i / 2) * 0.424;
+			vector corner = projection.ModelToWorld(cornerOffset);
 			vector contact, normal;
 			int component;
 			bool supported = DayZPhysics.RaycastRV(corner + "0 0.04 0", corner - "0 0.045 0", contact, normal, component, null, null, projection, false, false, ObjIntersectGeom);
