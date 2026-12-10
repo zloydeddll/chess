@@ -2,6 +2,8 @@ modded class MissionGameplay
 {
 	protected FC_Board m_FC_ViewBoard;
 	protected bool m_FC_ViewActive;
+	protected HumanInputController m_FC_LookController;
+	protected float m_FC_LastClickTime;
 	protected Object m_FC_Marker;
 	protected int m_FC_Marked = -1;
 	protected bool m_FC_LeftWasDown;
@@ -44,7 +46,7 @@ modded class MissionGameplay
 				FC_Leave(player);
 				return;
 			}
-			FC_StartView(board);
+			FC_StartView(player, board);
 		}
 
 		bool left = (GetMouseState(MouseState.LEFT) & 0x80000000) != 0;
@@ -100,6 +102,9 @@ modded class MissionGameplay
 
 	void FC_MouseMove(FC_Board board)
 	{
+		float now = GetGame().GetTickTime();
+		if (now - m_FC_LastClickTime < 0.075) return;
+		m_FC_LastClickTime = now;
 		m_FC_KeyboardSquare = -1;
 		int sq = FC_PointerSquare(board);
 		if (sq >= 0) FC_Submit(board, sq);
@@ -139,7 +144,7 @@ modded class MissionGameplay
 			else
 			{
 				int col = m_FC_KeyboardSquare % 8;
-				int row = m_FC_KeyboardSquare / 8;
+				int row = (m_FC_KeyboardSquare - col) / 8;
 				col = Math.Clamp(col + dx * player.m_FC_ClientSide, 0, 7);
 				row = Math.Clamp(row + dy * player.m_FC_ClientSide, 0, 7);
 				m_FC_KeyboardSquare = row * 8 + col;
@@ -148,13 +153,21 @@ modded class MissionGameplay
 		m_FC_KeyWasDown = key;
 	}
 
-	void FC_StartView(FC_Board board)
+	void FC_StartView(PlayerBase player, FC_Board board)
 	{
 		m_FC_ViewBoard = board;
 		m_FC_ViewActive = true;
 		m_FC_LeaveRequested = false;
 		m_PauseQueued = false;
 		GetGame().GetInput().ChangeGameFocus(1, INPUT_DEVICE_MOUSE);
+		GetGame().GetInput().ChangeGameFocus(1, INPUT_DEVICE_MOUSE_AXIS);
+		m_FC_LookController = player.GetInputController();
+		if (m_FC_LookController)
+		{
+			m_FC_LookController.OverrideAimChangeX(HumanInputControllerOverrideType.ENABLED, 0);
+			m_FC_LookController.OverrideAimChangeY(HumanInputControllerOverrideType.ENABLED, 0);
+		}
+		m_FC_LastClickTime = -1;
 		GetGame().GetUIManager().ShowUICursor(true);
 		m_FC_LeftWasDown = (GetMouseState(MouseState.LEFT) & 0x80000000) != 0;
 		m_FC_RightWasDown = (GetMouseState(MouseState.RIGHT) & 0x80000000) != 0;
@@ -181,6 +194,13 @@ modded class MissionGameplay
 		if (m_FC_ViewActive)
 		{
 			m_FC_ViewActive = false;
+			if (m_FC_LookController)
+			{
+				m_FC_LookController.OverrideAimChangeX(HumanInputControllerOverrideType.DISABLED, 0);
+				m_FC_LookController.OverrideAimChangeY(HumanInputControllerOverrideType.DISABLED, 0);
+				m_FC_LookController = null;
+			}
+			GetGame().GetInput().ChangeGameFocus(-1, INPUT_DEVICE_MOUSE_AXIS);
 			GetGame().GetInput().ChangeGameFocus(-1, INPUT_DEVICE_MOUSE);
 			if (!GetGame().GetUIManager().GetMenu())
 				GetGame().GetUIManager().ShowUICursor(false);

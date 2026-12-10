@@ -224,10 +224,10 @@ def piece_mesh(kind,color):
             start=offset+layer*count
             for i in range(count):
                 n=(i+1)%count
-                m.face([start+i,start+count+i,start+count+n,start+n],color)
+                m.face([start+n,start+count+n,start+count+i,start+i],color)
         for a,b,c in triangles:
-            m.face([offset+i for i in (a,b,c)],color)
-            m.face([offset+3*count+i for i in (c,b,a)],color)
+            m.face([offset+i for i in (c,b,a)],color)
+            m.face([offset+3*count+i for i in (a,b,c)],color)
         for x in (-.006,.006):
             eye="ebony" if color=="ivory" else "walnut"
             m.box((x-.001,.060,.006),(x+.001,.0625,.0085),eye)
@@ -282,9 +282,8 @@ def save_pieces():
 
 def save_kit():
     mesh = board_mesh(True)
-    # The right-hand proxy holds the model at the origin. Put the long clasp
-    # edge at the fingers and extend the case away from that edge.
-    offset = .067
+    # Calibrate the long edge to the vanilla cleaning-kit hand profile.
+    offset = -.095
     mesh.vertices = [(x * .74, y * .74, z * .74 + offset) for x, y, z in mesh.vertices]
     collider = ((-.167, -.020, -.089 + offset), (.167, .021, .086 + offset))
     save("kit", mesh, collider, .9, inventory=True)

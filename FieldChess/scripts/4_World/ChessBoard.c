@@ -4,12 +4,11 @@ class FC_Kit extends ItemBase
 
 	override bool IsDeployable() { return true; }
 	override bool IsBasebuildingKit() { return true; }
-	override bool PlacementCanBeRotated() { return false; }
 
 	override void SetActions()
 	{
 		super.SetActions();
-		AddAction(ActionTogglePlaceObject);
+		AddAction(FC_ActionShowPlacement);
 		AddAction(FC_ActionDeploy);
 	}
 
@@ -32,8 +31,20 @@ class FC_Kit extends ItemBase
 	}
 }
 
+class FC_ActionShowPlacement extends ActionTogglePlaceObject
+{
+	void FC_ActionShowPlacement() { m_Text = "Поставить"; }
+
+	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
+	{
+		return !player.IsPlacingLocal() && super.ActionCondition(player, target, item);
+	}
+}
+
 class FC_ActionDeploy extends ActionDeployObject
 {
+	void FC_ActionDeploy() { m_Text = "Поставить"; }
+
 	override bool IsInstant() { return true; }
 	override bool HasProgress() { return false; }
 	override typename GetInputType() { return DefaultActionInput; }
@@ -73,7 +84,7 @@ modded class ModItemRegisterCallbacks
 	override void RegisterOneHanded(DayZPlayerType pType, DayzPlayerItemBehaviorCfg pBehavior)
 	{
 		super.RegisterOneHanded(pType, pBehavior);
-		pType.AddItemInHandsProfile("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior);
+		pType.AddItemInHandsProfileIK("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior, "dz/anims/anm/player/ik/gear/cleaning_kit_wood.anm");
 	}
 }
 
@@ -224,7 +235,7 @@ class FC_Board extends ItemBase
 	static const int LEAVE = 4741022;
 	static const int CLICK = 4741023;
 	static const int SELECT = 4741024;
-	static const int NOTICE = 4741025;
+	static const int MOVE_SOUND = 4741025;
 
 	protected bool m_Solo;
 	protected string m_SoloOwner;
@@ -280,7 +291,7 @@ class FC_Board extends ItemBase
 	vector CellCenter(int sq)
 	{
 		int file = sq % 8;
-		int rank = sq / 8;
+		int rank = (sq - file) / 8;
 		return ModelToWorld(Vector((file - 3.5) * 0.05, 0.036, (rank - 3.5) * 0.05));
 	}
 
@@ -298,11 +309,12 @@ class FC_Board extends ItemBase
 			string color = "W";
 			if (p < 0) color = "B";
 			string type = "FC_" + color + Math.AbsInt(p).ToString();
-			FC_Piece piece = FC_Piece.Cast(GetGame().CreateObjectEx(type, CellCenter(sq), ECE_NOPERSISTENCY_WORLD | ECE_NOLIFETIME | ECE_CREATEPHYSICS));
+			vector position = CellCenter(sq) + "0 0.008 0";
+			FC_Piece piece = FC_Piece.Cast(GetGame().CreateObjectEx(type, position, ECE_NOPERSISTENCY_WORLD | ECE_NOLIFETIME));
 			if (!piece) continue;
 			vector orientation = GetOrientation();
 			if (p < 0) orientation[0] = orientation[0] + 180;
-			piece.SetPosition(CellCenter(sq));
+			piece.SetPosition(position);
 			piece.SetOrientation(orientation);
 			piece.SetAllowDamage(false);
 			piece.SetTakeable(false);
@@ -381,15 +393,6 @@ void Fold()
 		player.m_FC_ServerBoard = this;
 		UpdateOccupancy();
 		Send(player, ENTER, side);
-		if (solo)
-			Send(player, NOTICE, 5);
-		else if (!solo && (!m_White || !m_Black))
-			Send(player, NOTICE, 7);
-		else if (!solo)
-		{
-			Send(m_White, NOTICE, 1);
-			Send(m_Black, NOTICE, 1);
-		}
 	}
 
 	void UpdateOccupancy()
@@ -439,11 +442,7 @@ void Fold()
 		if (player != m_White && player != m_Black) return;
 		int side = -1;
 		if (player == m_White) side = 1;
-		if (m_Rules.turn != side)
-		{
-			if (m_Solo) Send(player, NOTICE, 6);
-			return;
-		}
+		if (m_Rules.turn != side) return;
 
 		if (sq == m_Selected)
 			m_Selected = -1;
@@ -453,17 +452,11 @@ void Fold()
 		{
 			m_Selected = -1;
 			RefreshPieces();
-			int notice = 0;
-			if (!m_Rules.HasMove())
-			{
-				notice = 3;
-				if (m_Rules.InCheck(m_Rules.turn)) notice = 4;
-			}
-			else if (m_Rules.quiet >= 150) notice = 3;
-			else if (m_Rules.InCheck(m_Rules.turn)) notice = 2;
-			if (notice >= 3) m_Finished = true;
-			Send(m_White, NOTICE, notice);
-			Send(m_Black, NOTICE, notice);
+			m_Finished = !m_Rules.HasMove() || m_Rules.quiet >= 150;
+			if (GetGame().IsMultiplayer())
+				GetGame().RPCSingleParam(this, MOVE_SOUND, new Param1<int>(sq), true);
+			else
+				PlayMoveSound(sq);
 		}
 		Send(player, SELECT, m_Selected);
 	}
@@ -471,7 +464,7 @@ void Fold()
 	override void OnRPC(PlayerIdentity sender, int rpc_type, ParamsReadContext ctx)
 	{
 		super.OnRPC(sender, rpc_type, ctx);
-		if (rpc_type < ENTER || rpc_type > NOTICE) return;
+		if (rpc_type < ENTER || rpc_type > MOVE_SOUND) return;
 		PlayerBase player;
 		if (GetGame().IsServer() && (rpc_type == CLICK || rpc_type == LEAVE))
 		{
@@ -489,10 +482,23 @@ void Fold()
 			return;
 		}
 		if (GetGame().IsDedicatedServer() || rpc_type == CLICK) return;
+		if (rpc_type == MOVE_SOUND)
+		{
+			Param1<int> soundCell;
+			if (ctx.Read(soundCell)) PlayMoveSound(soundCell.param1);
+			return;
+		}
 		player = PlayerBase.Cast(GetGame().GetPlayer());
 		Param1<int> value;
 		if (!player || !ctx.Read(value)) return;
 		ReceiveViewMessage(player, rpc_type, value.param1);
+	}
+
+	void PlayMoveSound(int square)
+	{
+		if (square < 0 || square >= 64) return;
+		EffectSound sound = SEffectManager.PlaySound("FC_WoodMove_SoundSet", CellCenter(square));
+		if (sound) sound.SetAutodestroy(true);
 	}
 
 	void ReceiveViewMessage(PlayerBase player, int rpc_type, int value)
@@ -509,18 +515,7 @@ void Fold()
 			{
 				case LEAVE: player.m_FC_ClientBoard = null; break;
 				case SELECT: player.m_FC_ClientSelection = value; break;
-				case NOTICE:
-					switch (value)
-					{
-						case 1: player.MessageStatus("Белые ходят первыми. ЛКМ — фигура и клетка. ПКМ или Esc — встать."); break;
-						case 2: player.MessageStatus("Check."); break;
-						case 3: player.MessageStatus("Draw."); break;
-						case 4: player.MessageStatus("Checkmate."); break;
-						case 5: player.MessageStatus("Тестовая партия. ПКМ или Esc — встать и перейти на другую сторону."); break;
-						case 6: player.MessageStatus("Сейчас ход с другой стороны доски."); break;
-						case 7: player.MessageStatus("Ждём второго игрока. Для игры одному выберите одиночный тест."); break;
-					}
-					break;
+
 			}
 		}
 	}
@@ -595,6 +590,7 @@ modded class ActionConstructor
 	override void RegisterActions(TTypenameArray actions)
 	{
 		super.RegisterActions(actions);
+		actions.Insert(FC_ActionShowPlacement);
 		actions.Insert(FC_ActionDeploy);
 		actions.Insert(FC_ActionSit);
 		actions.Insert(FC_ActionSolo);

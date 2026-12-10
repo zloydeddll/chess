@@ -94,3 +94,26 @@ class CfgVehicles
 		model = "\FieldChess\data\marker.p3d";
 	};
 };
+
+
+
+class CfgSoundShaders
+{
+	class FC_WoodMove_SoundShader
+	{
+		samples[] = {{"FieldChess\data\chess_move", 1}};
+		volume = 0.75;
+		range = 8;
+	};
+};
+
+class CfgSoundSets
+{
+	class FC_WoodMove_SoundSet
+	{
+		soundShaders[] = {"FC_WoodMove_SoundShader"};
+		volumeFactor = 1;
+		spatial = 1;
+		doppler = 0;
+	};
+};

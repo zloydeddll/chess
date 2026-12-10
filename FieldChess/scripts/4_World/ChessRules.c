@@ -13,11 +13,23 @@ class FC_Rules
 		return 1;
 	}
 
+	int File(int square)
+	{
+		return square % 8;
+	}
+
+	int Rank(int square)
+	{
+		return (square - File(square)) / 8;
+	}
+
 	bool Pattern(int a, int b, bool attack)
 	{
 		int p = cells[a];
-		int dx = b % 8 - a % 8;
-		int dy = b / 8 - a / 8;
+		int originFile = File(a);
+		int originRank = Rank(a);
+		int dx = File(b) - originFile;
+		int dy = Rank(b) - originRank;
 		int x = Math.AbsInt(dx);
 		int y = Math.AbsInt(dy);
 		int side = Sign(p);
@@ -28,7 +40,7 @@ class FC_Rules
 					return attack || cells[b] != 0 || (b == ep && cells[b - 8 * side] == -side);
 				if (attack || x != 0 || cells[b] != 0) return false;
 				if (dy == side) return true;
-				return dy == 2 * side && ((side == 1 && a / 8 == 1) || (side == -1 && a / 8 == 6)) && cells[a + 8 * side] == 0;
+				return dy == 2 * side && ((side == 1 && originRank == 1) || (side == -1 && originRank == 6)) && cells[a + 8 * side] == 0;
 			case 2: return (x == 1 && y == 2) || (x == 2 && y == 1);
 			case 3: if (x != y) return false; break;
 			case 4: if (x != 0 && y != 0) return false; break;
@@ -37,11 +49,17 @@ class FC_Rules
 			default: return false;
 		}
 
-		int step;
-		if (dx != 0) step = Sign(dx);
-		if (dy != 0) step += 8 * Sign(dy);
-		for (int i = a + step; i != b; i += step)
-			if (cells[i] != 0) return false;
+		int fileStep;
+		int rankStep;
+		if (dx != 0) fileStep = Sign(dx);
+		if (dy != 0) rankStep = Sign(dy);
+		int distance = Math.Max(x, y);
+		for (int leg = 1; leg < distance; leg++)
+		{
+			int file = originFile + leg * fileStep;
+			int rank = originRank + leg * rankStep;
+			if (cells[rank * 8 + file] != 0) return false;
+		}
 		return true;
 	}
 
@@ -97,7 +115,7 @@ class FC_Rules
 
 		int taken = -1;
 		bool pawn = Math.AbsInt(p) == 1;
-		if (pawn && b == ep && target == 0 && a % 8 != b % 8)
+		if (pawn && b == ep && target == 0 && File(a) != File(b))
 		{
 			taken = b - turn * 8;
 			cells[taken] = 0;
