@@ -1,7 +1,10 @@
 class FC_Kit extends ItemBase
 {
+	protected bool m_FC_Unpacked;
+
 	override bool IsDeployable() { return true; }
 	override bool IsBasebuildingKit() { return true; }
+	override bool PlacementCanBeRotated() { return false; }
 
 	override void SetActions()
 	{
@@ -10,17 +13,22 @@ class FC_Kit extends ItemBase
 		AddAction(FC_ActionDeploy);
 	}
 
-	override void OnPlacementComplete(Man player, vector position = "0 0 0", vector orientation = "0 0 0")
+	bool Unpack(PlayerBase player, vector position, vector orientation)
 	{
-		super.OnPlacementComplete(player, position, orientation);
-		if (!GetGame().IsServer()) return;
+		if (!GetGame().IsServer() || m_FC_Unpacked || player.GetItemInHands() != this) return false;
+		m_FC_Unpacked = true;
 		FC_Board board = FC_Board.Cast(GetGame().CreateObjectEx("FC_Board", position, ECE_NONE));
-		if (board)
+		if (!board)
 		{
-			board.SetPosition(position);
-			board.SetOrientation(orientation);
-			board.RefreshPieces();
+			m_FC_Unpacked = false;
+			return false;
 		}
+		board.SetPosition(position);
+		board.SetOrientation(orientation);
+		board.RefreshPieces();
+		SetTakeable(false);
+		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Delete, 1, false);
+		return true;
 	}
 }
 
@@ -32,15 +40,32 @@ class FC_ActionDeploy extends ActionDeployObject
 
 	override void OnStartClient(ActionData action_data)
 	{
-		super.OnStartClient(action_data);
-		OnFinishProgressClient(action_data);
+		action_data.m_Player.PlacingCompleteLocal();
 	}
 
 	override void OnStartServer(ActionData action_data)
 	{
-		super.OnStartServer(action_data);
-		OnFinishProgressServer(action_data);
+		PlaceObjectActionData placement = PlaceObjectActionData.Cast(action_data);
+		FC_Kit kit = FC_Kit.Cast(action_data.m_MainItem);
+		if (!placement || !kit) return;
+
+		PlayerBase player = action_data.m_Player;
+		player.SetLocalProjectionPosition(placement.m_Position);
+		player.SetLocalProjectionOrientation(placement.m_Orientation);
+		player.PlacingStartServer(kit);
+		Hologram hologram = player.GetHologramServer();
+		if (hologram)
+		{
+			hologram.EvaluateCollision(kit);
+			if (!hologram.IsColliding())
+				kit.Unpack(player, hologram.GetProjectionPosition(), hologram.GetProjectionOrientation());
+			player.PlacingCompleteServer();
+		}
+		if (!GetGame().IsMultiplayer()) player.PlacingCompleteLocal();
 	}
+	// Unpack owns the exchange. The vanilla end handlers also move or delete the kit.
+	override void OnEndClient(ActionData action_data) {}
+	override void OnEndServer(ActionData action_data) {}
 }
 
 modded class ModItemRegisterCallbacks
@@ -179,6 +204,12 @@ modded class Hologram
 
 class FC_Piece extends ItemBase
 {
+	override void SetActions()
+	{
+		super.SetActions();
+		AddAction(FC_ActionAimCell);
+	}
+
 	override bool CanPutInCargo(EntityAI parent) { return false; }
 	override bool CanPutIntoHands(EntityAI parent) { return false; }
 	override bool CanObstruct() { return false; }
@@ -190,6 +221,8 @@ modded class PlayerBase
 	FC_Board m_FC_ClientBoard;
 	int m_FC_ClientSide;
 	int m_FC_ClientSelection = -1;
+	bool m_FC_ClientAim;
+	bool m_FC_ServerAim;
 }
 
 class FC_Board extends ItemBase
@@ -204,18 +237,21 @@ class FC_Board extends ItemBase
 	protected string m_SoloOwner;
 
 	protected int m_Occupied;
+	protected int m_AimSeat;
 	protected ref FC_Rules m_Rules;
 	protected ref array<FC_Piece> m_Pieces = new array<FC_Piece>;
 	protected ref array<int> m_Displayed = new array<int>;
 	protected PlayerBase m_White;
 	protected PlayerBase m_Black;
 	protected bool m_Finished;
+	protected bool m_Folding;
 	protected int m_Selected = -1;
 
 	void FC_Board()
 	{
 		RegisterNetSyncVariableInt("m_Occupied", 0, 3);
 		RegisterNetSyncVariableBool("m_Solo");
+		RegisterNetSyncVariableInt("m_AimSeat", -1, 1);
 		m_Pieces.Resize(64);
 		m_Displayed.Resize(64);
 	}
@@ -223,6 +259,7 @@ class FC_Board extends ItemBase
 	override void EEInit()
 	{
 		super.EEInit();
+		SetTakeable(false);
 		SetAllowDamage(false);
 		if (!GetGame().IsServer()) return;
 		m_Rules = new FC_Rules;
@@ -275,6 +312,7 @@ class FC_Board extends ItemBase
 			piece.SetPosition(CellCenter(sq));
 			piece.SetOrientation(orientation);
 			piece.SetAllowDamage(false);
+			piece.SetTakeable(false);
 			m_Pieces[sq] = piece;
 		}
 	}
@@ -282,15 +320,14 @@ class FC_Board extends ItemBase
 	int Approach(PlayerBase player)
 	{
 		vector pos = WorldToModel(player.GetPosition());
-		if (Math.AbsFloat(pos[0]) > 0.62 || Math.AbsFloat(pos[1]) > 1.65 || Math.AbsFloat(pos[2]) > 1.4) return 0;
-		if (pos[2] < -0.26) return 1;
-		if (pos[2] > 0.26) return -1;
-		return 0;
+		if (Math.AbsFloat(pos[0]) > 1.05 || Math.AbsFloat(pos[1]) > 1.65 || Math.AbsFloat(pos[2]) > 1.7) return 0;
+		if (pos[2] <= 0) return 1;
+		return -1;
 	}
 
 	bool CanSit(PlayerBase player, bool solo = false)
 	{
-		if (!player || player.GetItemInHands() || player.IsUnconscious()) return false;
+		if (m_Folding || !player || player.GetItemInHands() || player.IsUnconscious()) return false;
 		if (solo && m_Occupied != 0) return false;
 		if (!solo && m_Solo) return false;
 		int side = Approach(player);
@@ -299,14 +336,22 @@ class FC_Board extends ItemBase
 		return false;
 	}
 
-	bool CanFold() { return m_Occupied == 0; }
+	bool CanFold() { return !m_Folding && m_Occupied == 0; }
+
+	bool CanAimAtBoard(PlayerBase player)
+	{
+		return m_AimSeat != 0 && m_AimSeat == Approach(player);
+	}
 
 	void Fold()
 	{
 		CheckSeats();
 		if (!CanFold()) return;
-		if (GetGame().CreateObjectEx("FC_Kit", ModelToWorld("0 0.025 0"), ECE_CREATEPHYSICS))
-			GetGame().ObjectDelete(this);
+		m_Folding = true;
+		if (GetGame().CreateObjectEx("FC_Kit", ModelToWorld("0 0.055 0"), ECE_CREATEPHYSICS))
+			Delete();
+		else
+			m_Folding = false;
 	}
 
 	void Send(PlayerBase player, int message, int value)
@@ -318,7 +363,7 @@ class FC_Board extends ItemBase
 			GetGame().RPCSingleParam(this, message, new Param1<int>(value), true, player.GetIdentity());
 	}
 
-	void Sit(PlayerBase player, bool solo = false)
+	void Sit(PlayerBase player, bool solo = false, bool aim = false)
 	{
 		CheckSeats();
 		if (!CanSit(player, solo) || player.m_FC_ServerBoard) return;
@@ -346,13 +391,20 @@ class FC_Board extends ItemBase
 			m_Black = player;
 		}
 		player.m_FC_ServerBoard = this;
+		player.m_FC_ServerAim = aim;
+		if (aim) m_AimSeat = side;
 		UpdateOccupancy();
-		Send(player, ENTER, side);
-		if (solo)
+		if (aim)
+		{
+			Send(player, ENTER, side * 2);
+			Send(player, NOTICE, 8);
+		}
+		else Send(player, ENTER, side);
+		if (solo && !aim)
 			Send(player, NOTICE, 5);
-		else if (!m_White || !m_Black)
+		else if (!solo && (!m_White || !m_Black))
 			Send(player, NOTICE, 7);
-		else
+		else if (!solo)
 		{
 			Send(m_White, NOTICE, 1);
 			Send(m_Black, NOTICE, 1);
@@ -383,10 +435,20 @@ class FC_Board extends ItemBase
 		if (player)
 		{
 			player.m_FC_ServerBoard = null;
+			if (player.m_FC_ServerAim) m_AimSeat = 0;
+			player.m_FC_ServerAim = false;
 			Send(player, LEAVE, 0);
 		}
-		if (m_White == player) m_White = null;
-		if (m_Black == player) m_Black = null;
+		if (m_White == player)
+		{
+			m_White = null;
+			if (m_AimSeat == 1) m_AimSeat = 0;
+		}
+		if (m_Black == player)
+		{
+			m_Black = null;
+			if (m_AimSeat == -1) m_AimSeat = 0;
+		}
 		m_Selected = -1;
 		Send(m_White, SELECT, -1);
 		Send(m_Black, SELECT, -1);
@@ -467,15 +529,21 @@ class FC_Board extends ItemBase
 		if (rpc_type == ENTER)
 		{
 			player.m_FC_ClientBoard = this;
-			player.m_FC_ClientSide = value;
+			player.m_FC_ClientAim = Math.AbsInt(value) == 2;
+			player.m_FC_ClientSide = 1;
+			if (value < 0) player.m_FC_ClientSide = -1;
 			player.m_FC_ClientSelection = -1;
-			player.GetEmoteManager().CreateEmoteCBFromMenu(EmoteConstants.ID_EMOTE_SITA);
+			if (!player.m_FC_ClientAim)
+				player.GetEmoteManager().CreateEmoteCBFromMenu(EmoteConstants.ID_EMOTE_SITA);
 		}
 		else if (player.m_FC_ClientBoard == this)
 		{
 			switch (rpc_type)
 			{
-				case LEAVE: player.m_FC_ClientBoard = null; break;
+				case LEAVE:
+					player.m_FC_ClientBoard = null;
+					player.m_FC_ClientAim = false;
+					break;
 				case SELECT: player.m_FC_ClientSelection = value; break;
 				case NOTICE:
 					switch (value)
@@ -486,7 +554,8 @@ class FC_Board extends ItemBase
 						case 4: player.MessageStatus("Checkmate."); break;
 						case 5: player.MessageStatus("Тестовая партия. ПКМ — встать и перейти на другую сторону."); break;
 						case 6: player.MessageStatus("Сейчас ход с другой стороны доски."); break;
-						case 7: player.MessageStatus("Ждём второго игрока. Для игры одному выберите «Тест: сесть одному»."); break;
+						case 7: player.MessageStatus("Ждём второго игрока. Для игры одному выберите одиночный тест."); break;
+						case 8: player.MessageStatus("Наведите прицел на клетку и выберите «Сыграть клетку»."); break;
 					}
 					break;
 			}
@@ -498,6 +567,9 @@ class FC_Board extends ItemBase
 		super.SetActions();
 		AddAction(FC_ActionSit);
 		AddAction(FC_ActionSolo);
+		AddAction(FC_ActionAimSolo);
+		AddAction(FC_ActionAimCell);
+		AddAction(FC_ActionAimLeave);
 		AddAction(FC_ActionFold);
 	}
 }
@@ -540,6 +612,73 @@ class FC_ActionSolo extends FC_ActionSit
 	}
 }
 
+class FC_ActionAimSolo extends FC_ActionSolo
+{
+	void FC_ActionAimSolo() { m_Text = "Тест: играть прицелом"; }
+
+	override void OnExecuteServer(ActionData action_data)
+	{
+		FC_Board board = FC_Board.Cast(action_data.m_Target.GetObject());
+		if (board) board.Sit(action_data.m_Player, true, true);
+	}
+}
+
+class FC_ActionAimCell extends FC_ActionSit
+{
+	void FC_ActionAimCell() { m_Text = "Сыграть клетку"; }
+
+	override bool IsInstant() { return true; }
+
+	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
+	{
+		FC_Board board = player.m_FC_ClientBoard;
+		if (GetGame().IsDedicatedServer())
+			return player.m_FC_ServerAim && player.m_FC_ServerBoard && Square(player.m_FC_ServerBoard, target) >= 0;
+		if (!board && target) board = FC_Board.Cast(target.GetObject());
+		return board && board.CanAimAtBoard(player) && Square(board, target) >= 0;
+	}
+
+	override void OnStartServer(ActionData action_data)
+	{
+		PlayerBase player = action_data.m_Player;
+		FC_Board board = player.m_FC_ServerBoard;
+		if (player.m_FC_ServerAim && board)
+		{
+			int sq = Square(board, action_data.m_Target);
+			if (sq >= 0) board.HandleClick(player, sq, 5);
+		}
+	}
+
+	int Square(FC_Board board, ActionTarget target)
+	{
+		if (!target || !target.GetObject() || (!target.GetObject().IsInherited(FC_Piece) && target.GetObject() != board)) return -1;
+		vector hit = board.WorldToModel(target.GetCursorHitPos());
+		if (hit[0] < -0.2 || hit[0] >= 0.2 || hit[2] < -0.2 || hit[2] >= 0.2 || Math.AbsFloat(hit[1]) > 0.15) return -1;
+		int row = Math.Floor((hit[2] + 0.2) / 0.05);
+		int col = Math.Floor((hit[0] + 0.2) / 0.05);
+		return row * 8 + col;
+	}
+}
+
+class FC_ActionAimLeave extends FC_ActionAimCell
+{
+	void FC_ActionAimLeave() { m_Text = "Закончить игру прицелом"; }
+
+	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
+	{
+		if (GetGame().IsDedicatedServer())
+			return player.m_FC_ServerAim && player.m_FC_ServerBoard == target.GetObject();
+		FC_Board board = FC_Board.Cast(target.GetObject());
+		return board && board.CanAimAtBoard(player);
+	}
+
+	override void OnStartServer(ActionData action_data)
+	{
+		PlayerBase player = action_data.m_Player;
+		if (player.m_FC_ServerAim && player.m_FC_ServerBoard) player.m_FC_ServerBoard.Release(player);
+	}
+}
+
 class FC_ActionFold extends FC_ActionSit
 {
 	void FC_ActionFold() { m_Text = "Сложить шахматы"; }
@@ -565,6 +704,9 @@ modded class ActionConstructor
 		actions.Insert(FC_ActionDeploy);
 		actions.Insert(FC_ActionSit);
 		actions.Insert(FC_ActionSolo);
+		actions.Insert(FC_ActionAimSolo);
+		actions.Insert(FC_ActionAimCell);
+		actions.Insert(FC_ActionAimLeave);
 		actions.Insert(FC_ActionFold);
 	}
 }

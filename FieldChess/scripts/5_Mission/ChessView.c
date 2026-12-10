@@ -15,6 +15,7 @@ modded class MissionGameplay
 		PlayerBase player = PlayerBase.Cast(GetGame().GetPlayer());
 		FC_Board board;
 		if (player) board = player.m_FC_ClientBoard;
+		if (!board && m_FC_Marker) FC_StopView();
 
 		if (m_FC_Camera && (!board || board != m_FC_ViewBoard || !player.IsAlive() || player.IsUnconscious() || GetGame().GetUIManager().GetMenu()))
 		{
@@ -23,6 +24,11 @@ modded class MissionGameplay
 			return;
 		}
 		if (!board) return;
+		if (player.m_FC_ClientAim)
+		{
+			FC_Mark(board, player.m_FC_ClientSelection);
+			return;
+		}
 		if (!m_FC_Camera && !FC_StartView(board, player.m_FC_ClientSide))
 		{
 			FC_Leave(player);
@@ -200,7 +206,7 @@ modded class MissionGameplay
 
 	void FC_Mark(FC_Board board, int sq)
 	{
-		if (sq == m_FC_Marked) return;
+		if (sq == m_FC_Marked && (sq < 0 || m_FC_Marker)) return;
 		m_FC_Marked = sq;
 		if (m_FC_Marker) GetGame().ObjectDelete(m_FC_Marker);
 		m_FC_Marker = null;
