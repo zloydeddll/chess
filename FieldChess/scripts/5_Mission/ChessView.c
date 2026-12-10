@@ -5,6 +5,9 @@ modded class MissionGameplay
 	protected HumanInputController m_FC_LookController;
 	protected float m_FC_LastClickTime;
 	protected Object m_FC_Marker;
+	protected ref array<Object> m_FC_LegalMarkers = new array<Object>;
+	protected int m_FC_MarkedLow;
+	protected int m_FC_MarkedHigh;
 	protected int m_FC_Marked = -1;
 	protected bool m_FC_LeftWasDown;
 	protected bool m_FC_RightWasDown;
@@ -65,6 +68,7 @@ modded class MissionGameplay
 		if (m_FC_KeyboardSquare >= 0)
 			mark = m_FC_KeyboardSquare;
 		FC_Mark(board, mark);
+		FC_ShowLegal(board, player.m_FC_LegalLow, player.m_FC_LegalHigh);
 	}
 
 	override void Pause()
@@ -207,6 +211,7 @@ modded class MissionGameplay
 		}
 		if (m_FC_Marker) GetGame().ObjectDelete(m_FC_Marker);
 		m_FC_Marker = null;
+		FC_ClearLegal();
 		m_FC_Marked = -1;
 		m_FC_KeyboardSquare = -1;
 		m_FC_ViewBoard = null;
@@ -252,6 +257,37 @@ modded class MissionGameplay
 		if (sq < 0) return;
 		m_FC_Marker = GetGame().CreateObjectEx("FC_Marker", board.CellCenter(sq), ECE_LOCAL);
 		if (m_FC_Marker) m_FC_Marker.SetOrientation(board.GetOrientation());
+	}
+
+	void FC_ShowLegal(FC_Board board, int low, int high)
+	{
+		if (m_FC_MarkedLow == low && m_FC_MarkedHigh == high) return;
+		FC_ClearLegal();
+		m_FC_MarkedLow = low;
+		m_FC_MarkedHigh = high;
+		for (int square = 0; square < 64; square++)
+		{
+			int bits = low;
+			int bit = square;
+			if (square >= 32)
+			{
+				bits = high;
+				bit -= 32;
+			}
+			if ((bits & (1 << bit)) == 0) continue;
+			Object marker = GetGame().CreateObjectEx("FC_LegalMarker", board.CellCenter(square), ECE_LOCAL);
+			if (marker)
+				m_FC_LegalMarkers.Insert(marker);
+		}
+	}
+
+	void FC_ClearLegal()
+	{
+		foreach (Object marker : m_FC_LegalMarkers)
+			if (marker) GetGame().ObjectDelete(marker);
+		m_FC_LegalMarkers.Clear();
+		m_FC_MarkedLow = 0;
+		m_FC_MarkedHigh = 0;
 	}
 
 	override void OnMissionFinish()

@@ -79,15 +79,6 @@ class FC_ActionDeploy extends ActionDeployObject
 	override void OnEndServer(ActionData action_data) {}
 }
 
-modded class ModItemRegisterCallbacks
-{
-	override void RegisterOneHanded(DayZPlayerType pType, DayzPlayerItemBehaviorCfg pBehavior)
-	{
-		super.RegisterOneHanded(pType, pBehavior);
-		pType.AddItemInHandsProfileIK("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior, "dz/anims/anm/player/ik/gear/cleaning_kit_wood.anm");
-	}
-}
-
 modded class Hologram
 {
 	protected static const float FC_REACH_SQ = 6.25;
@@ -226,6 +217,8 @@ modded class PlayerBase
 	FC_Board m_FC_ClientBoard;
 	int m_FC_ClientSide;
 	int m_FC_ClientSelection = -1;
+	int m_FC_LegalLow;
+	int m_FC_LegalHigh;
 
 }
 
@@ -309,13 +302,18 @@ class FC_Board extends ItemBase
 			string color = "W";
 			if (p < 0) color = "B";
 			string type = "FC_" + color + Math.AbsInt(p).ToString();
-			vector position = CellCenter(sq) + "0 0.008 0";
+			vector position = CellCenter(sq) + "0 0.002 0";
 			FC_Piece piece = FC_Piece.Cast(GetGame().CreateObjectEx(type, position, ECE_NOPERSISTENCY_WORLD | ECE_NOLIFETIME));
 			if (!piece) continue;
 			vector orientation = GetOrientation();
 			if (p < 0) orientation[0] = orientation[0] + 180;
-			piece.SetPosition(position);
 			piece.SetOrientation(orientation);
+			if (piece.MemoryPointExists("fc_base"))
+			{
+				vector foot = piece.ModelToWorld(piece.GetMemoryPointPos("fc_base"));
+				piece.SetPosition(piece.GetPosition() + position - foot);
+			}
+			else piece.SetPosition(position);
 			piece.SetAllowDamage(false);
 			piece.SetTakeable(false);
 			m_Pieces[sq] = piece;
@@ -361,6 +359,36 @@ void Fold()
 			ReceiveViewMessage(player, message, value);
 		else if (player.GetIdentity())
 			GetGame().RPCSingleParam(this, message, new Param1<int>(value), true, player.GetIdentity());
+	}
+
+	void SendSelection(PlayerBase player, int selected)
+	{
+		if (!player) return;
+		int low = 0;
+		int high = 0;
+		if (selected >= 0)
+		{
+			for (int square = 0; square < 64; square++)
+			{
+				if (!m_Rules.Move(selected, square, 5, false)) continue;
+				if (square < 32)
+					low = low | (1 << square);
+				else
+					high = high | (1 << (square - 32));
+			}
+		}
+
+		if (!GetGame().IsMultiplayer())
+			SetClientSelection(player, selected, low, high);
+		else if (player.GetIdentity())
+			GetGame().RPCSingleParam(this, SELECT, new Param3<int, int, int>(selected, low, high), true, player.GetIdentity());
+	}
+
+	void SetClientSelection(PlayerBase player, int selected, int low, int high)
+	{
+		player.m_FC_ClientSelection = selected;
+		player.m_FC_LegalLow = low;
+		player.m_FC_LegalHigh = high;
 	}
 
 	void Sit(PlayerBase player, bool solo = false)
@@ -424,8 +452,8 @@ void Fold()
 		if (m_White == player) m_White = null;
 		if (m_Black == player) m_Black = null;
 		m_Selected = -1;
-		Send(m_White, SELECT, -1);
-		Send(m_Black, SELECT, -1);
+		SendSelection(m_White, -1);
+		SendSelection(m_Black, -1);
 		UpdateOccupancy();
 		if (m_Finished && !m_Occupied)
 		{
@@ -458,7 +486,7 @@ void Fold()
 			else
 				PlayMoveSound(sq);
 		}
-		Send(player, SELECT, m_Selected);
+		SendSelection(player, m_Selected);
 	}
 
 	override void OnRPC(PlayerIdentity sender, int rpc_type, ParamsReadContext ctx)
@@ -489,6 +517,13 @@ void Fold()
 			return;
 		}
 		player = PlayerBase.Cast(GetGame().GetPlayer());
+		if (rpc_type == SELECT)
+		{
+			Param3<int, int, int> selection;
+			if (player && player.m_FC_ClientBoard == this && ctx.Read(selection))
+				SetClientSelection(player, selection.param1, selection.param2, selection.param3);
+			return;
+		}
 		Param1<int> value;
 		if (!player || !ctx.Read(value)) return;
 		ReceiveViewMessage(player, rpc_type, value.param1);
@@ -507,15 +542,13 @@ void Fold()
 		{
 			player.m_FC_ClientBoard = this;
 			player.m_FC_ClientSide = value;
-			player.m_FC_ClientSelection = -1;
+			SetClientSelection(player, -1, 0, 0);
 		}
 		else if (player.m_FC_ClientBoard == this)
 		{
 			switch (rpc_type)
 			{
 				case LEAVE: player.m_FC_ClientBoard = null; break;
-				case SELECT: player.m_FC_ClientSelection = value; break;
-
 			}
 		}
 	}

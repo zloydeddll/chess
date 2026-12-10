@@ -36,7 +36,7 @@ class CfgVehicles
 		itemSize[] = {3,2};
 		rotationFlags = 17;
 		physLayer = "item_small";
-		animClass = "Knife";
+		itemBehaviour = 2;
 		soundImpactType = "wood";
 		projectionTypename = "FC_Projection";
 		class DamageSystem
@@ -89,6 +89,10 @@ class CfgVehicles
 	class FC_B4: FC_Piece { model = "\FieldChess\data\b4.p3d"; };
 	class FC_B5: FC_Piece { model = "\FieldChess\data\b5.p3d"; };
 	class FC_B6: FC_Piece { model = "\FieldChess\data\b6.p3d"; };
+	class FC_LegalMarker: FC_Piece
+	{
+		model = "\FieldChess\data\legal_marker.p3d";
+	};
 	class FC_Marker: FC_Piece
 	{
 		model = "\FieldChess\data\marker.p3d";

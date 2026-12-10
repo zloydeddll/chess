@@ -33,27 +33,32 @@ class FC_Rules
 		int x = Math.AbsInt(dx);
 		int y = Math.AbsInt(dy);
 		int side = Sign(p);
-		switch (Math.AbsInt(p))
-		{
-			case 1:
-				if (x == 1 && dy == side)
-					return attack || cells[b] != 0 || (b == ep && cells[b - 8 * side] == -side);
-				if (attack || x != 0 || cells[b] != 0) return false;
-				if (dy == side) return true;
-				return dy == 2 * side && ((side == 1 && originRank == 1) || (side == -1 && originRank == 6)) && cells[a + 8 * side] == 0;
-			case 2: return (x == 1 && y == 2) || (x == 2 && y == 1);
-			case 3: if (x != y) return false; break;
-			case 4: if (x != 0 && y != 0) return false; break;
-			case 5: if (x != 0 && y != 0 && x != y) return false; break;
-			case 6: return x <= 1 && y <= 1;
-			default: return false;
-		}
+		int kind = Math.AbsInt(p);
 
-		int fileStep;
-		int rankStep;
+		if (kind == 1)
+		{
+			if (x == 1 && dy == side)
+				return attack || cells[b] != 0 || (b == ep && cells[b - 8 * side] == -side);
+			if (attack || x != 0 || cells[b] != 0) return false;
+			if (dy == side) return true;
+			return dy == 2 * side && ((side == 1 && originRank == 1) || (side == -1 && originRank == 6)) && cells[a + 8 * side] == 0;
+		}
+		if (kind == 2) return (x == 1 && y == 2) || (x == 2 && y == 1);
+		if (kind == 6) return x <= 1 && y <= 1;
+
+		bool diagonal = x == y;
+		bool straight = x == 0 || y == 0;
+		if (kind == 3 && !diagonal) return false;
+		if (kind == 4 && !straight) return false;
+		if (kind == 5 && !diagonal && !straight) return false;
+		if (kind < 3 || kind > 5) return false;
+
+		int fileStep = 0;
+		int rankStep = 0;
 		if (dx != 0) fileStep = Sign(dx);
 		if (dy != 0) rankStep = Sign(dy);
-		int distance = Math.Max(x, y);
+		int distance = x;
+		if (y > distance) distance = y;
 		for (int leg = 1; leg < distance; leg++)
 		{
 			int file = originFile + leg * fileStep;

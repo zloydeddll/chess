@@ -103,10 +103,33 @@ class Mesh:
                 if top: ab.reverse()
                 self.face([center]+ab,mat)
 
+    def loft(self, rings, mat, sides=18):
+        first = len(self.vertices)
+        for y, xc, zc, rx, rz in rings:
+            for i in range(sides):
+                angle = tau*i/sides
+                self.vertices.append((xc+rx*cos(angle),y,zc+rz*sin(angle)))
+        for j in range(len(rings)-1):
+            start=first+j*sides
+            for i in range(sides):
+                n=(i+1)%sides
+                self.face([start+i,start+i+sides,start+n+sides,start+n],mat,
+                          [(i/sides,j/(len(rings)-1)),(i/sides,(j+1)/(len(rings)-1)),
+                           ((i+1)/sides,(j+1)/(len(rings)-1)),((i+1)/sides,j/(len(rings)-1))])
+        for end in (0,len(rings)-1):
+            y,xc,zc,_,_=rings[end]
+            center=len(self.vertices)
+            self.vertices.append((xc,y,zc))
+            start=first+end*sides
+            for i in range(sides):
+                edge=[start+i,start+(i+1)%sides]
+                if end: edge.reverse()
+                self.face([center]+edge,mat)
+
 def tag(name,data=b""):
     return b"\1"+name.encode()+b"\0"+pack("<I",len(data))+data
 
-def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_material=False):
+def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_material=False, anchor_origin=False):
     points,faces=mesh.vertices,mesh.faces
     normals = []
     face_indices = []
@@ -156,12 +179,20 @@ def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_materia
     if mass:
         data += tag("#Mass#",pack("<f",mass/len(points))*len(points))
         data += tag("#Property#",b"class\0".ljust(64,b"\0")+b"item\0".ljust(64,b"\0"))
+        if anchor_origin:
+            data += tag("#Property#",b"autocenter\0".ljust(64,b"\0")+b"0\0".ljust(64,b"\0"))
     return data+tag("#EndOfFile#")+pack("<f",resolution)
 
 def save(name, mesh, collider=None, mass=0, ghost=False, inventory=False, shadow=None):
     sections = [lod(mesh,1,selection="camo" if ghost else None, piece_material=shadow is not None)]
     if shadow:
         sections.append(lod(shadow,10000))
+        collision = Mesh()
+        collision.box((-.013,0,-.013),(.013,.029,.013),"")
+        sections.append(lod(collision,1e13,mass=.032,selection="component01",anchor_origin=True))
+        memory = Mesh()
+        memory.vertices = [(0,0,0)]
+        sections.append(lod(memory,1e15,memory_names=("fc_base",)))
     if collider:
         bounds = Mesh()
         bounds.box(*collider,"")
@@ -211,26 +242,32 @@ def piece_mesh(kind,color):
     }
     m.lathe(base+profiles[kind],color)
     if kind==2:
-        # Broad shoulders taper into a bevelled head. The ear and muzzle
-        # stay distinct when viewed from above the board.
-        silhouette=[(-.014,.030),(-.012,.051),(-.007,.068),(-.004,.081),(.002,.074),(.008,.072),(.012,.063),(.022,.056),(.023,.049),(.017,.046),(.010,.049),(.002,.040),(.013,.030)]
-        triangles=[(0,1,11),(0,11,12),(1,2,11),(2,3,4),(2,4,5),(2,5,10),(2,10,11),(5,6,10),(6,7,10),(7,8,9),(7,9,10)]
-        count=len(silhouette)
-        offset=len(m.vertices)
-        for width,scale in ((-.005,.82),(-.008,1),(.008,1),(.005,.82)):
-            for z,h in silhouette:
-                m.vertices.append((width,.055+(h-.055)*scale,.004+(z-.004)*scale))
-        for layer in range(3):
-            start=offset+layer*count
-            for i in range(count):
-                n=(i+1)%count
-                m.face([start+n,start+count+n,start+count+i,start+i],color)
-        for a,b,c in triangles:
-            m.face([offset+i for i in (c,b,a)],color)
-            m.face([offset+3*count+i for i in (a,b,c)],color)
-        for x in (-.006,.006):
-            eye="ebony" if color=="ivory" else "walnut"
-            m.box((x-.001,.060,.006),(x+.001,.0625,.0085),eye)
+        # A rounded neck sweeps into the poll. The muzzle and paired ears
+        # stay legible from a player's downward view of the board.
+        m.loft([
+            (.026,0,-.001,.012,.013),(.034,0,-.003,.011,.014),
+            (.041,0,-.005,.009,.012),(.048,0,-.006,.008,.010),
+            (.055,0,-.006,.008,.010),(.062,0,-.004,.009,.011),
+            (.069,0,-.002,.008,.009),(.073,0,-.003,.006,.007),
+            (.075,0,-.004,.003,.004),
+        ],color)
+        m.loft([
+            (.049,0,.015,.004,.005),(.051,0,.015,.006,.007),
+            (.055,0,.013,.0075,.010),(.060,0,.009,.009,.013),
+            (.065,0,.005,.009,.013),(.069,0,.001,.008,.010),
+            (.072,0,-.003,.005,.007),
+        ],color)
+        for side in (-1,1):
+            x=.0045*side
+            m.loft([(.068,x,-.007,.0035,.004),(.074,x,-.008,.003,.003),
+                    (.079,x,-.007,.002,.002),(.083,x*1.1,-.005,.001,.001)],color,sides=10)
+            accent="ebony" if color=="ivory" else "walnut"
+            m.loft([(.061,.0078*side,.0035,.001,.0015),
+                    (.062,.0083*side,.0035,.0015,.0017),
+                    (.0634,.0078*side,.0035,.001,.0012)],accent,sides=8)
+        m.loft([(.035,0,-.014,.003,.003),(.045,0,-.016,.004,.003),
+                (.053,0,-.016,.0039,.003),(.061,0,-.014,.003,.0035),
+                (.068,0,-.011,.0028,.003),(.072,0,-.008,.002,.002)],color,sides=12)
     elif kind==4:
         for i in range(6):
             angle=tau*i/6
@@ -280,12 +317,15 @@ def save_pieces():
         for kind in range(1,7):
             save(prefix+str(kind),piece_mesh(kind,color),shadow=piece_shadow(kind))
 
+def save_legal_marker():
+    marker=Mesh()
+    marker.lathe([(.0005,.006),(.0015,.008),(.002,.006)],"marker",sides=16,smooth=False)
+    save("legal_marker",marker)
+
 def save_kit():
     mesh = board_mesh(True)
-    # Calibrate the long edge to the vanilla cleaning-kit hand profile.
-    offset = -.095
-    mesh.vertices = [(x * .74, y * .74, z * .74 + offset) for x, y, z in mesh.vertices]
-    collider = ((-.167, -.020, -.089 + offset), (.167, .021, .086 + offset))
+    mesh.vertices = [(x * .74, y * .74, z * .74) for x, y, z in mesh.vertices]
+    collider = ((-.167, -.020, -.089), (.167, .021, .086))
     save("kit", mesh, collider, .9, inventory=True)
 
 if __name__ == "__main__":
@@ -303,6 +343,7 @@ if __name__ == "__main__":
                   ((-.024,.001,-.021),(-.021,.002,.021)),((.021,.001,-.021),(.024,.002,.021))]:
         marker.box(lo,hi,"marker")
     save("marker",marker)
+    save_legal_marker()
     if len(sys.argv)>1:
         for image in images:
             subprocess.run([sys.argv[1],str(image),str(output/(image.stem+".paa"))],check=True)
