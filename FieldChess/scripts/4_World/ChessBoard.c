@@ -17,7 +17,7 @@ class FC_Kit extends ItemBase
 		FC_Board board = FC_Board.Cast(GetGame().CreateObjectEx("FC_Board", position, ECE_NONE));
 		if (board)
 		{
-			board.SetPosition(position + "0 0.006 0");
+			board.SetPosition(position);
 			board.SetOrientation(orientation);
 			board.RefreshPieces();
 		}
@@ -29,84 +29,132 @@ modded class ModItemRegisterCallbacks
 	override void RegisterOneHanded(DayZPlayerType pType, DayzPlayerItemBehaviorCfg pBehavior)
 	{
 		super.RegisterOneHanded(pType, pBehavior);
-		pType.AddItemInHandsProfileIK("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior, "dz/anims/anm/player/ik/gear/cleaning_kit_wood.anm");
+		pType.AddItemInHandsProfile("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior);
 	}
 }
 
 modded class Hologram
 {
-	override protected vector GetProjectionEntityPosition(PlayerBase player)
+	protected static const float FC_REACH_SQ = 6.25;
+	protected float m_FC_LastLogAt = -3;
+	protected string m_FC_LastReason;
+
+	protected bool FC_IsChessProjection()
 	{
 		EntityAI projection = GetProjectionEntity();
-		if (!projection || projection.GetType() != "FC_Projection")
+		return projection && projection.IsKindOf("FC_Projection");
+	}
+
+	override protected vector GetProjectionEntityPosition(PlayerBase player)
+	{
+		if (!FC_IsChessProjection())
 			return super.GetProjectionEntityPosition(player);
 
 		vector from = GetGame().GetCurrentCameraPosition();
 		float reach = 2.5 + vector.Distance(from, player.GetPosition());
 		vector to = from + GetGame().GetCurrentCameraDirection() * reach;
 		vector contact;
-		bool hit = DayZPhysics.RaycastRV(from, to, contact, m_ContactDir, m_ContactComponent, null, player, projection, false, false, ObjIntersectFire);
-		if (!hit)
-			hit = DayZPhysics.RaycastRV(from, to, contact, m_ContactDir, m_ContactComponent, null, player, projection, false, false, ObjIntersectGeom);
-
 		m_FromAdjusted = from;
-		if (hit && vector.DistanceSq(player.GetPosition(), contact) <= 6.25)
+		if (FC_Raycast(from, to, contact) && vector.DistanceSq(player.GetPosition(), contact) <= FC_REACH_SQ)
 		{
 			SetIsFloating(false);
-			return contact;
+			return contact + "0 0.007 0";
 		}
-
 		SetIsFloating(true);
 		return player.GetPosition() + player.GetDirection() * 1.2;
 	}
 
+	override vector AlignProjectionOnTerrain(float timeslice)
+	{
+		vector orientation = super.AlignProjectionOnTerrain(timeslice);
+		if (FC_IsChessProjection())
+			return Vector(orientation[0], 0, 0);
+		return orientation;
+	}
+
 	override void EvaluateCollision(ItemBase action_item = null)
 	{
-		EntityAI projection = GetProjectionEntity();
-		if (!projection || projection.GetType() != "FC_Projection")
+		if (!FC_IsChessProjection())
 		{
 			super.EvaluateCollision(action_item);
 			return;
 		}
 
-		// Furniture can intersect the stock bounding-box test at the contact plane.
-		if (!m_Player.CanPlaceItem(projection) || IsHidden() || IsFloating() || IsCollidingPlayer() || !HeightPlacementCheck() || !IsPlacementPermitted() || IsUnderwater())
+		EntityAI projection = GetProjectionEntity();
+		vector pos = projection.GetPosition();
+		if (IsFloating() || vector.DistanceSq(m_Player.GetPosition(), pos) > FC_REACH_SQ)
 		{
-			SetIsColliding(true);
+			FC_PlacementBlocked("no surface within reach");
+			return;
+		}
+		if (IsHidden() || !m_Player.CanPlaceItem(projection) || !IsPlacementPermitted())
+		{
+			FC_PlacementBlocked("placement unavailable here");
 			return;
 		}
 
-		vector center;
-		if (!FC_SupportAt(projection, "0 0 0", center))
-		{
-			SetIsColliding(true);
-			return;
-		}
-
+		// Compare actual hit heights. Proxy hits on furniture can lack a usable face normal.
 		int supported;
-		for (int i = 0; i < 4; i++)
+		for (int i = 0; i < 5; i++)
 		{
-			int column = i % 2;
-			int row = i / 2;
-			vector offset = Vector(-0.2 + column * 0.4, 0, -0.2 + row * 0.4);
-			vector edge;
-			if (FC_SupportAt(projection, offset, edge) && Math.AbsFloat(center[1] - edge[1]) < 0.025)
+			vector offset = "0 0 0";
+			switch (i)
+			{
+				case 1: offset = "0.12 0 0"; break;
+				case 2: offset = "-0.12 0 0"; break;
+				case 3: offset = "0 0 0.12"; break;
+				case 4: offset = "0 0 -0.12"; break;
+			}
+			vector point = projection.ModelToWorld(offset);
+			vector contact;
+			if (FC_Raycast(point + "0 0.11 0", point - "0 0.09 0", contact) && Math.AbsFloat(pos[1] - contact[1]) <= 0.038)
 				supported++;
 		}
-		SetIsColliding(supported < 3);
+		if (supported < 3)
+		{
+			FC_PlacementBlocked("surface height inconsistent under board");
+			return;
+		}
+		SetIsColliding(false);
 	}
 
-	bool FC_SupportAt(Object projection, vector offset, out vector contact)
+	protected bool FC_Raycast(vector from, vector to, out vector contact)
 	{
-		vector basePoint = projection.ModelToWorld(offset);
-		vector top = basePoint + "0 0.12 0";
-		vector bottom = basePoint - "0 0.075 0";
+		EntityAI projection = GetProjectionEntity();
+		array<Object> ignored = {projection, m_Player, m_Parent};
+		if (m_ProjectionTrigger) ignored.Insert(m_ProjectionTrigger);
+		RaycastRVParams params = new RaycastRVParams(from, to, projection);
+		array<ref RaycastRVResult> hits = new array<ref RaycastRVResult>;
+		params.type = ObjIntersectView;
+		if (DayZPhysics.RaycastRVProxy(params, hits, ignored) && hits.Count() > 0)
+		{
+			contact = hits[0].pos;
+			return true;
+		}
+		hits.Clear();
+		params.type = ObjIntersectFire;
+		if (DayZPhysics.RaycastRVProxy(params, hits, ignored) && hits.Count() > 0)
+		{
+			contact = hits[0].pos;
+			return true;
+		}
+
 		vector normal;
 		int component;
-		bool hit = DayZPhysics.RaycastRV(top, bottom, contact, normal, component, null, m_Player, projection, false, false, ObjIntersectFire);
-		if (!hit)
-			hit = DayZPhysics.RaycastRV(top, bottom, contact, normal, component, null, m_Player, projection, false, false, ObjIntersectGeom);
-		return hit && normal[1] >= 0.95 && Math.AbsFloat(contact[1] - basePoint[1]) <= 0.045;
+		set<Object> objects = new set<Object>;
+		return DayZPhysics.RaycastRV(from, to, contact, normal, component, objects, m_Player, projection, false, false, ObjIntersectGeom);
+	}
+
+	protected void FC_PlacementBlocked(string reason)
+	{
+		SetIsColliding(true);
+		float now = GetGame().GetTickTime();
+		if (reason != m_FC_LastReason && now - m_FC_LastLogAt >= 3)
+		{
+			Print("[FieldChess] Placement blocked: " + reason);
+			m_FC_LastReason = reason;
+			m_FC_LastLogAt = now;
+		}
 	}
 }
 

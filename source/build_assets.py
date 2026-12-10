@@ -138,7 +138,8 @@ def save(name, mesh, collider=None, mass=0, ghost=False, inventory=False):
         if inventory:
             lo, hi = collider
             center = tuple((a + b) / 2 for a, b in zip(lo, hi))
-            memory.vertices += [center, (0.12, 0.72, -0.48)]
+            inventory_view = (center[0] + .12, center[1] + .72, center[2] - .48)
+            memory.vertices += [center, inventory_view]
             names = ("boundingbox_min", "boundingbox_max", "ce_center", "invView")
         sections += [lod(memory,1e15,memory_names=names)]
     (output/(name+".p3d")).write_bytes(b"MLOD"+pack("<II",257,len(sections))+b"".join(sections))
@@ -202,8 +203,11 @@ def piece_mesh(kind,color):
 
 def save_kit():
     mesh = board_mesh(True)
-    mesh.vertices = [(x * .74, y * .74, z * .74) for x, y, z in mesh.vertices]
-    collider = ((-.167, -.020, -.089), (.167, .021, .086))
+    # The right-hand proxy holds the model at the origin. Put the long clasp
+    # edge at the fingers and extend the case away from that edge.
+    offset = .067
+    mesh.vertices = [(x * .74, y * .74, z * .74 + offset) for x, y, z in mesh.vertices]
+    collider = ((-.167, -.020, -.089 + offset), (.167, .021, .086 + offset))
     save("kit", mesh, collider, .9, inventory=True)
 
 if __name__ == "__main__":
