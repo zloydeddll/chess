@@ -34,9 +34,9 @@ modded class Hologram
 
 		for (int i = 0; i < 4; i++)
 		{
-			vector cornerOffset = "0 0 0";
-			cornerOffset[0] = -0.212 + (i % 2) * 0.424;
-			cornerOffset[2] = -0.212 + (i / 2) * 0.424;
+			int column = i % 2;
+			int row = i / 2;
+			vector cornerOffset = Vector(-0.212 + column * 0.424, 0, -0.212 + row * 0.424);
 			vector corner = projection.ModelToWorld(cornerOffset);
 			vector contact, normal;
 			int component;
@@ -118,7 +118,9 @@ class FC_Board extends ItemBase
 
 	vector CellCenter(int sq)
 	{
-		return ModelToWorld(Vector((sq % 8 - 3.5) * 0.05, 0.036, (sq / 8 - 3.5) * 0.05));
+		int file = sq % 8;
+		int rank = sq / 8;
+		return ModelToWorld(Vector((file - 3.5) * 0.05, 0.036, (rank - 3.5) * 0.05));
 	}
 
 	void RefreshPieces()
@@ -337,7 +339,7 @@ class FC_ActionSit extends ActionInteractBase
 {
 	void FC_ActionSit()
 	{
-		m_Text = "Сесть за шахматы";
+		m_Text = "����� �� �嬠��";
 		m_StanceMask = DayZPlayerConstants.STANCEMASK_ERECT | DayZPlayerConstants.STANCEMASK_CROUCH;
 	}
 
@@ -347,16 +349,16 @@ class FC_ActionSit extends ActionInteractBase
 		return board && board.CanSit(player);
 	}
 
-	override void OnExecuteServer(ActionData data)
+	override void OnExecuteServer(ActionData action_data)
 	{
-		FC_Board board = FC_Board.Cast(data.m_Target.GetObject());
-		if (board) board.Sit(data.m_Player);
+		FC_Board board = FC_Board.Cast(action_data.m_Target.GetObject());
+		if (board) board.Sit(action_data.m_Player);
 	}
 }
 
 class FC_ActionFold extends FC_ActionSit
 {
-	void FC_ActionFold() { m_Text = "Сложить шахматы"; }
+	void FC_ActionFold() { m_Text = "������� �嬠��"; }
 
 	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
 	{
@@ -364,10 +366,10 @@ class FC_ActionFold extends FC_ActionSit
 		return board && board.CanFold();
 	}
 
-	override void OnExecuteServer(ActionData data)
+	override void OnExecuteServer(ActionData action_data)
 	{
-		FC_Board board = FC_Board.Cast(data.m_Target.GetObject());
-		if (board && vector.Distance(board.GetPosition(), data.m_Player.GetPosition()) < 2.2) board.Fold();
+		FC_Board board = FC_Board.Cast(action_data.m_Target.GetObject());
+		if (board && vector.Distance(board.GetPosition(), action_data.m_Player.GetPosition()) < 2.2) board.Fold();
 	}
 }
 
