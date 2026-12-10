@@ -92,6 +92,9 @@ modded class MissionGameplay
 		m_FC_Marked = -1;
 		m_FC_ViewBoard = null;
 		if (!m_FC_Camera) return;
+		PlayerBase player = PlayerBase.Cast(GetGame().GetPlayer());
+		if (player && player.GetEmoteManager().GetGesture() == EmoteConstants.ID_EMOTE_SITA)
+			player.GetEmoteManager().m_InstantCancelEmote = true;
 		m_FC_Camera.SetActive(false);
 		GetGame().ObjectDelete(m_FC_Camera);
 		m_FC_Camera = null;

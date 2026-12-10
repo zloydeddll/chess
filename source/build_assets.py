@@ -89,7 +89,7 @@ class Mesh:
 def tag(name,data=b""):
     return b"\1"+name.encode()+b"\0"+pack("<I",len(data))+data
 
-def lod(mesh, resolution, mass=0, selection=None):
+def lod(mesh, resolution, mass=0, selection=None, memory_names=()):
     points,faces=mesh.vertices,mesh.faces
     data = b"P3DM" + pack("<6I",28,256,len(points),len(faces),len(faces),0)
     data += b"".join(pack("<3fI",*p,0) for p in points)
@@ -117,12 +117,16 @@ def lod(mesh, resolution, mass=0, selection=None):
         data += tag("#UVSet#",uvset)
     if selection:
         data += tag(selection,b"\1"*(len(points)+len(faces)))
+    for index, name in enumerate(memory_names):
+        mask = bytearray(len(points))
+        mask[index] = 1
+        data += tag(name, mask)
     if mass:
         data += tag("#Mass#",pack("<f",mass/len(points))*len(points))
         data += tag("#Property#",b"class\0".ljust(64,b"\0")+b"item\0".ljust(64,b"\0"))
     return data+tag("#EndOfFile#")+pack("<f",resolution)
 
-def save(name, mesh, collider=None, mass=0, ghost=False):
+def save(name, mesh, collider=None, mass=0, ghost=False, inventory=False):
     sections = [lod(mesh,1,selection="camo" if ghost else None)]
     if collider:
         bounds = Mesh()
@@ -130,7 +134,13 @@ def save(name, mesh, collider=None, mass=0, ghost=False):
         sections += [lod(bounds,1e13,mass,"component01"),lod(bounds,6e15,selection="component01")]
         memory = Mesh()
         memory.vertices = list(collider)
-        sections += [lod(memory,1e15)]
+        names = ()
+        if inventory:
+            lo, hi = collider
+            center = tuple((a + b) / 2 for a, b in zip(lo, hi))
+            memory.vertices += [center, (0.12, 0.72, -0.48)]
+            names = ("boundingbox_min", "boundingbox_max", "ce_center", "invView")
+        sections += [lod(memory,1e15,memory_names=names)]
     (output/(name+".p3d")).write_bytes(b"MLOD"+pack("<II",257,len(sections))+b"".join(sections))
 
 def board_mesh(folded=False):
@@ -190,11 +200,17 @@ def piece_mesh(kind,color):
         m.box((-.008,.087,-.003),(.008,.093,.003),color)
     return m
 
+def save_kit():
+    mesh = board_mesh(True)
+    mesh.vertices = [(x * .74, y * .74, z * .74) for x, y, z in mesh.vertices]
+    collider = ((-.167, -.020, -.089), (.167, .021, .086))
+    save("kit", mesh, collider, .9, inventory=True)
+
 if __name__ == "__main__":
     palette = dict(board=(110,68,43),half=(110,68,43),walnut=(109,67,44),
                    ivory=(190,161,117),ebony=(53,34,28),brass=(139,105,49),marker=(179,146,62))
     images = [tga(name,512 if name in ("board","half","walnut") else 128,palette[name]) for name in materials]
-    save("kit",board_mesh(True),((-.225,-.027,-.113),(.225,.028,.113)),.9)
+    save_kit()
     bounds=((-0.225,0,-.225),(.225,.034,.225))
     save("board",board_mesh(),bounds,.9)
     save("projection",board_mesh(),bounds,.9,True)
@@ -209,4 +225,3 @@ if __name__ == "__main__":
     if len(sys.argv)>1:
         for image in images:
             subprocess.run([sys.argv[1],str(image),str(output/(image.stem+".paa"))],check=True)
-

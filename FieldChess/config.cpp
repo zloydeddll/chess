@@ -36,7 +36,8 @@ class CfgVehicles
 		itemSize[] = {3,2};
 		rotationFlags = 17;
 		physLayer = "item_small";
-		itemBehaviour = 2;
+		animClass = "Knife";
+		soundImpactType = "wood";
 		projectionTypename = "FC_Projection";
 		class DamageSystem
 		{

@@ -17,36 +17,96 @@ class FC_Kit extends ItemBase
 		FC_Board board = FC_Board.Cast(GetGame().CreateObjectEx("FC_Board", position, ECE_NONE));
 		if (board)
 		{
-			board.SetPosition(position);
+			board.SetPosition(position + "0 0.006 0");
 			board.SetOrientation(orientation);
 			board.RefreshPieces();
 		}
 	}
 }
 
+modded class ModItemRegisterCallbacks
+{
+	override void RegisterOneHanded(DayZPlayerType pType, DayzPlayerItemBehaviorCfg pBehavior)
+	{
+		super.RegisterOneHanded(pType, pBehavior);
+		pType.AddItemInHandsProfileIK("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior, "dz/anims/anm/player/ik/gear/cleaning_kit_wood.anm");
+	}
+}
+
 modded class Hologram
 {
+	override protected vector GetProjectionEntityPosition(PlayerBase player)
+	{
+		EntityAI projection = GetProjectionEntity();
+		if (!projection || projection.GetType() != "FC_Projection")
+			return super.GetProjectionEntityPosition(player);
+
+		vector from = GetGame().GetCurrentCameraPosition();
+		float reach = 2.5 + vector.Distance(from, player.GetPosition());
+		vector to = from + GetGame().GetCurrentCameraDirection() * reach;
+		vector contact;
+		bool hit = DayZPhysics.RaycastRV(from, to, contact, m_ContactDir, m_ContactComponent, null, player, projection, false, false, ObjIntersectFire);
+		if (!hit)
+			hit = DayZPhysics.RaycastRV(from, to, contact, m_ContactDir, m_ContactComponent, null, player, projection, false, false, ObjIntersectGeom);
+
+		m_FromAdjusted = from;
+		if (hit && vector.DistanceSq(player.GetPosition(), contact) <= 6.25)
+		{
+			SetIsFloating(false);
+			return contact;
+		}
+
+		SetIsFloating(true);
+		return player.GetPosition() + player.GetDirection() * 1.2;
+	}
+
 	override void EvaluateCollision(ItemBase action_item = null)
 	{
-		super.EvaluateCollision(action_item);
-		Object projection = GetProjectionEntity();
-		if (!projection || projection.GetType() != "FC_Projection" || IsColliding()) return;
+		EntityAI projection = GetProjectionEntity();
+		if (!projection || projection.GetType() != "FC_Projection")
+		{
+			super.EvaluateCollision(action_item);
+			return;
+		}
 
+		// Furniture can intersect the stock bounding-box test at the contact plane.
+		if (!m_Player.CanPlaceItem(projection) || IsHidden() || IsFloating() || IsCollidingPlayer() || !HeightPlacementCheck() || !IsPlacementPermitted() || IsUnderwater())
+		{
+			SetIsColliding(true);
+			return;
+		}
+
+		vector center;
+		if (!FC_SupportAt(projection, "0 0 0", center))
+		{
+			SetIsColliding(true);
+			return;
+		}
+
+		int supported;
 		for (int i = 0; i < 4; i++)
 		{
 			int column = i % 2;
 			int row = i / 2;
-			vector cornerOffset = Vector(-0.212 + column * 0.424, 0, -0.212 + row * 0.424);
-			vector corner = projection.ModelToWorld(cornerOffset);
-			vector contact, normal;
-			int component;
-			bool supported = DayZPhysics.RaycastRV(corner + "0 0.04 0", corner - "0 0.045 0", contact, normal, component, null, null, projection, false, false, ObjIntersectGeom);
-			if (!supported || normal[1] < 0.98 || Math.AbsFloat(corner[1] - contact[1]) > 0.018)
-			{
-				SetIsColliding(true);
-				return;
-			}
+			vector offset = Vector(-0.2 + column * 0.4, 0, -0.2 + row * 0.4);
+			vector edge;
+			if (FC_SupportAt(projection, offset, edge) && Math.AbsFloat(center[1] - edge[1]) < 0.025)
+				supported++;
 		}
+		SetIsColliding(supported < 3);
+	}
+
+	bool FC_SupportAt(Object projection, vector offset, out vector contact)
+	{
+		vector basePoint = projection.ModelToWorld(offset);
+		vector top = basePoint + "0 0.12 0";
+		vector bottom = basePoint - "0 0.075 0";
+		vector normal;
+		int component;
+		bool hit = DayZPhysics.RaycastRV(top, bottom, contact, normal, component, null, m_Player, projection, false, false, ObjIntersectFire);
+		if (!hit)
+			hit = DayZPhysics.RaycastRV(top, bottom, contact, normal, component, null, m_Player, projection, false, false, ObjIntersectGeom);
+		return hit && normal[1] >= 0.95 && Math.AbsFloat(contact[1] - basePoint[1]) <= 0.045;
 	}
 }
 
@@ -73,6 +133,9 @@ class FC_Board extends ItemBase
 	static const int SELECT = 4741024;
 	static const int NOTICE = 4741025;
 
+	protected bool m_Solo;
+	protected string m_SoloOwner;
+
 	protected int m_Occupied;
 	protected ref FC_Rules m_Rules;
 	protected ref array<FC_Piece> m_Pieces = new array<FC_Piece>;
@@ -85,6 +148,7 @@ class FC_Board extends ItemBase
 	void FC_Board()
 	{
 		RegisterNetSyncVariableInt("m_Occupied", 0, 3);
+		RegisterNetSyncVariableBool("m_Solo");
 		m_Pieces.Resize(64);
 		m_Displayed.Resize(64);
 	}
@@ -157,9 +221,11 @@ class FC_Board extends ItemBase
 		return 0;
 	}
 
-	bool CanSit(PlayerBase player)
+	bool CanSit(PlayerBase player, bool solo = false)
 	{
 		if (!player || player.GetItemInHands() || player.IsUnconscious()) return false;
+		if (solo && m_Occupied != 0) return false;
+		if (!solo && m_Solo) return false;
 		int side = Approach(player);
 		if (side == 1) return (m_Occupied & 1) == 0;
 		if (side == -1) return (m_Occupied & 2) == 0;
@@ -178,14 +244,29 @@ class FC_Board extends ItemBase
 
 	void Send(PlayerBase player, int message, int value)
 	{
-		if (player && (player.GetIdentity() || !GetGame().IsMultiplayer()))
+		if (!player) return;
+		if (!GetGame().IsMultiplayer())
+			ReceiveViewMessage(player, message, value);
+		else if (player.GetIdentity())
 			GetGame().RPCSingleParam(this, message, new Param1<int>(value), true, player.GetIdentity());
 	}
 
-	void Sit(PlayerBase player)
+	void Sit(PlayerBase player, bool solo = false)
 	{
 		CheckSeats();
-		if (!CanSit(player) || player.m_FC_ServerBoard) return;
+		if (!CanSit(player, solo) || player.m_FC_ServerBoard) return;
+		if (solo)
+		{
+			string owner = "offline";
+			if (GetGame().IsMultiplayer())
+			{
+				if (!player.GetIdentity()) return;
+				owner = player.GetIdentity().GetId();
+			}
+			if (m_Solo && owner != m_SoloOwner) return;
+			m_Solo = true;
+			m_SoloOwner = owner;
+		}
 		int side = Approach(player);
 		if (side == 1)
 		{
@@ -200,7 +281,9 @@ class FC_Board extends ItemBase
 		player.m_FC_ServerBoard = this;
 		UpdateOccupancy();
 		Send(player, ENTER, side);
-		if (m_White && m_Black)
+		if (solo)
+			Send(player, NOTICE, 5);
+		else if (m_White && m_Black)
 		{
 			Send(m_White, NOTICE, 1);
 			Send(m_Black, NOTICE, 1);
@@ -250,10 +333,15 @@ class FC_Board extends ItemBase
 	void HandleClick(PlayerBase player, int sq, int promotion)
 	{
 		CheckSeats();
-		if (!m_White || !m_Black || m_Finished || sq < 0 || sq >= 64) return;
+		if ((!m_Solo && (!m_White || !m_Black)) || m_Finished || sq < 0 || sq >= 64) return;
+		if (player != m_White && player != m_Black) return;
 		int side = -1;
 		if (player == m_White) side = 1;
-		if (m_Rules.turn != side) return;
+		if (m_Rules.turn != side)
+		{
+			if (m_Solo) Send(player, NOTICE, 6);
+			return;
+		}
 
 		if (sq == m_Selected)
 			m_Selected = -1;
@@ -301,10 +389,15 @@ class FC_Board extends ItemBase
 		player = PlayerBase.Cast(GetGame().GetPlayer());
 		Param1<int> value;
 		if (!player || !ctx.Read(value)) return;
+		ReceiveViewMessage(player, rpc_type, value.param1);
+	}
+
+	void ReceiveViewMessage(PlayerBase player, int rpc_type, int value)
+	{
 		if (rpc_type == ENTER)
 		{
 			player.m_FC_ClientBoard = this;
-			player.m_FC_ClientSide = value.param1;
+			player.m_FC_ClientSide = value;
 			player.m_FC_ClientSelection = -1;
 			player.GetEmoteManager().CreateEmoteCBFromMenu(EmoteConstants.ID_EMOTE_SITA);
 		}
@@ -313,14 +406,16 @@ class FC_Board extends ItemBase
 			switch (rpc_type)
 			{
 				case LEAVE: player.m_FC_ClientBoard = null; break;
-				case SELECT: player.m_FC_ClientSelection = value.param1; break;
+				case SELECT: player.m_FC_ClientSelection = value; break;
 				case NOTICE:
-					switch (value.param1)
+					switch (value)
 					{
 						case 1: player.MessageStatus("White moves first. Right click to leave."); break;
 						case 2: player.MessageStatus("Check."); break;
 						case 3: player.MessageStatus("Draw."); break;
 						case 4: player.MessageStatus("Checkmate."); break;
+						case 5: player.MessageStatus("Тестовая партия. ПКМ — встать и перейти на другую сторону."); break;
+						case 6: player.MessageStatus("Сейчас ход с другой стороны доски."); break;
 					}
 					break;
 			}
@@ -331,6 +426,7 @@ class FC_Board extends ItemBase
 	{
 		super.SetActions();
 		AddAction(FC_ActionSit);
+		AddAction(FC_ActionSolo);
 		AddAction(FC_ActionFold);
 	}
 }
@@ -339,7 +435,7 @@ class FC_ActionSit extends ActionInteractBase
 {
 	void FC_ActionSit()
 	{
-		m_Text = "����� �� �嬠��";
+		m_Text = "Сесть за шахматы";
 		m_StanceMask = DayZPlayerConstants.STANCEMASK_ERECT | DayZPlayerConstants.STANCEMASK_CROUCH;
 	}
 
@@ -356,9 +452,26 @@ class FC_ActionSit extends ActionInteractBase
 	}
 }
 
+class FC_ActionSolo extends FC_ActionSit
+{
+	void FC_ActionSolo() { m_Text = "Тест: сесть одному"; }
+
+	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
+	{
+		FC_Board board = FC_Board.Cast(target.GetObject());
+		return board && board.CanSit(player, true);
+	}
+
+	override void OnExecuteServer(ActionData action_data)
+	{
+		FC_Board board = FC_Board.Cast(action_data.m_Target.GetObject());
+		if (board) board.Sit(action_data.m_Player, true);
+	}
+}
+
 class FC_ActionFold extends FC_ActionSit
 {
-	void FC_ActionFold() { m_Text = "������� �嬠��"; }
+	void FC_ActionFold() { m_Text = "Сложить шахматы"; }
 
 	override bool ActionCondition(PlayerBase player, ActionTarget target, ItemBase item)
 	{
@@ -379,6 +492,7 @@ modded class ActionConstructor
 	{
 		super.RegisterActions(actions);
 		actions.Insert(FC_ActionSit);
+		actions.Insert(FC_ActionSolo);
 		actions.Insert(FC_ActionFold);
 	}
 }
