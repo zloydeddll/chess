@@ -6,13 +6,26 @@ modded class MissionGameplay
 	protected int m_FC_Marked = -1;
 	protected bool m_FC_LeftWasDown;
 	protected bool m_FC_RightWasDown;
+	protected bool m_FC_LeaveRequested;
+	protected bool m_FC_BlockPauseUntilRelease;
 	protected bool m_FC_KeyWasDown;
 	protected int m_FC_KeyboardSquare = -1;
 
 	override void OnUpdate(float timeslice)
 	{
-		super.OnUpdate(timeslice);
 		PlayerBase player = PlayerBase.Cast(GetGame().GetPlayer());
+		bool escape = KeyState(KeyCode.KC_ESCAPE) != 0;
+		if (m_FC_Camera && (m_FC_LeaveRequested || escape))
+		{
+			if (escape) m_FC_BlockPauseUntilRelease = true;
+			m_PauseQueued = false;
+			if (player) FC_Leave(player);
+			else FC_StopView();
+		}
+		super.OnUpdate(timeslice);
+		if (m_FC_BlockPauseUntilRelease && !escape && !GetUApi().GetInputByID(UAUIMenu).LocalPress())
+			m_FC_BlockPauseUntilRelease = false;
+		player = PlayerBase.Cast(GetGame().GetPlayer());
 		FC_Board board;
 		if (player) board = player.m_FC_ClientBoard;
 		if (!board && m_FC_Marker) FC_StopView();
@@ -24,11 +37,6 @@ modded class MissionGameplay
 			return;
 		}
 		if (!board) return;
-		if (player.m_FC_ClientAim)
-		{
-			FC_Mark(board, player.m_FC_ClientSelection);
-			return;
-		}
 		if (!m_FC_Camera && !FC_StartView(board, player.m_FC_ClientSide))
 		{
 			FC_Leave(player);
@@ -37,7 +45,7 @@ modded class MissionGameplay
 
 		bool left = (GetMouseState(MouseState.LEFT) & 0x80000000) != 0;
 		bool right = (GetMouseState(MouseState.RIGHT) & 0x80000000) != 0;
-		if ((right && !m_FC_RightWasDown) || KeyState(KeyCode.KC_ESCAPE))
+		if (right && !m_FC_RightWasDown)
 		{
 			FC_Leave(player);
 			return;
@@ -53,6 +61,18 @@ modded class MissionGameplay
 		FC_Mark(board, mark);
 	}
 
+	override void Pause()
+	{
+		if (m_FC_Camera || m_FC_BlockPauseUntilRelease)
+		{
+			m_PauseQueued = false;
+			m_FC_BlockPauseUntilRelease = true;
+			if (m_FC_Camera) m_FC_LeaveRequested = true;
+			return;
+		}
+		super.Pause();
+	}
+
 	override void OnMouseButtonPress(int button)
 	{
 		if (!m_FC_Camera || !m_FC_ViewBoard)
@@ -65,7 +85,7 @@ modded class MissionGameplay
 		if (button == MouseState.RIGHT)
 		{
 			m_FC_RightWasDown = true;
-			FC_Leave(player);
+			m_FC_LeaveRequested = true;
 		}
 		else if (button == MouseState.LEFT && !m_FC_LeftWasDown)
 		{
@@ -130,6 +150,8 @@ modded class MissionGameplay
 		m_FC_Camera = Camera.Cast(GetGame().CreateObject("staticcamera", loc, true));
 		if (!m_FC_Camera) return false;
 		m_FC_ViewBoard = board;
+		m_FC_LeaveRequested = false;
+		m_PauseQueued = false;
 		m_FC_Camera.LookAt(board.ModelToWorld("0 0.034 0"));
 		m_FC_Camera.SetFOV(0.90);
 		m_FC_Camera.SetActive(true);
@@ -146,6 +168,7 @@ modded class MissionGameplay
 		FC_Board board = player.m_FC_ClientBoard;
 		player.m_FC_ClientBoard = null;
 		player.m_FC_ClientSelection = -1;
+		FC_StopView();
 		if (board)
 		{
 			if (GetGame().IsMultiplayer())
@@ -153,7 +176,6 @@ modded class MissionGameplay
 			else
 				board.Release(player);
 		}
-		FC_StopView();
 	}
 
 	void FC_StopView()
@@ -163,15 +185,24 @@ modded class MissionGameplay
 		m_FC_Marked = -1;
 		m_FC_KeyboardSquare = -1;
 		m_FC_ViewBoard = null;
-		if (!m_FC_Camera) return;
+		m_FC_LeaveRequested = false;
+		Camera oldCamera = m_FC_Camera;
+		if (!oldCamera) return;
+		m_FC_Camera = null;
 		PlayerBase player = PlayerBase.Cast(GetGame().GetPlayer());
 		if (player && player.GetEmoteManager().GetGesture() == EmoteConstants.ID_EMOTE_SITA)
 			player.GetEmoteManager().m_InstantCancelEmote = true;
-		m_FC_Camera.SetActive(false);
-		GetGame().ObjectDelete(m_FC_Camera);
-		m_FC_Camera = null;
+		oldCamera.SetActive(false);
 		GetGame().GetInput().ChangeGameFocus(-1, INPUT_DEVICE_MOUSE);
-		GetGame().GetUIManager().ShowUICursor(false);
+		if (!GetGame().GetUIManager().GetMenu())
+			GetGame().GetUIManager().ShowUICursor(false);
+		// Let the engine switch back to the player before deleting the camera.
+		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(FC_DeleteCamera, 150, false, oldCamera);
+	}
+
+	void FC_DeleteCamera(Camera oldCamera)
+	{
+		if (oldCamera) GetGame().ObjectDelete(oldCamera);
 	}
 
 	int FC_PointerSquare(FC_Board board)
