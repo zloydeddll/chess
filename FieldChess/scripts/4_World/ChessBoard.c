@@ -502,7 +502,6 @@ void Fold()
 			player.m_FC_ClientBoard = this;
 			player.m_FC_ClientSide = value;
 			player.m_FC_ClientSelection = -1;
-			player.GetEmoteManager().CreateEmoteCBFromMenu(EmoteConstants.ID_EMOTE_SITA);
 		}
 		else if (player.m_FC_ClientBoard == this)
 		{
