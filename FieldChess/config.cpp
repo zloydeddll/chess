@@ -36,7 +36,7 @@ class CfgVehicles
 		itemSize[] = {3,2};
 		rotationFlags = 17;
 		physLayer = "item_small";
-		itemBehaviour = 2;
+		animClass = "Knife";
 		soundImpactType = "wood";
 		projectionTypename = "FC_Projection";
 		class DamageSystem
@@ -69,12 +69,10 @@ class CfgVehicles
 		carveNavmesh = 0;
 		physLayer = "item_large";
 	};
-	class FC_Piece: Inventory_Base
+	class HouseNoDestruct;
+	class FC_Piece: HouseNoDestruct
 	{
 		scope = 1;
-		displayName = "Chess piece";
-		weight = 20;
-		itemSize[] = {1,1};
 		carveNavmesh = 0;
 	};
 	class FC_W1: FC_Piece { model = "\FieldChess\data\w1.p3d"; };

@@ -16,6 +16,9 @@ for path in entries:
     head += pack("<5I",0,0,0,0,len(payload))
     data += payload
 body = head + bytes(21) + data
-dest.write_bytes(body + b"\0" + sha1(body).digest())
+package = body + b"\0" + sha1(body).digest()
+dest.write_bytes(package)
+release = root / "builds" / "FieldChess.pbo"
+release.parent.mkdir(parents=True, exist_ok=True)
+release.write_bytes(package)
 print(f"{dest.name}: {len(entries)} files, {dest.stat().st_size} bytes")
-

@@ -2,7 +2,8 @@ modded class MissionGameplay
 {
 	protected FC_Board m_FC_ViewBoard;
 	protected bool m_FC_ViewActive;
-	protected HumanInputController m_FC_LookController;
+	protected HumanInputController m_FC_InputController;
+	protected ref array<string> m_FC_InputExcludes = new array<string>;
 	protected float m_FC_LastClickTime;
 	protected Object m_FC_Marker;
 	protected ref array<Object> m_FC_LegalMarkers = new array<Object>;
@@ -27,14 +28,15 @@ modded class MissionGameplay
 			if (player) FC_Leave(player);
 			else FC_StopView();
 		}
+		if (!m_FC_ViewActive && player && player.m_FC_ClientBoard && player.IsAlive() && !player.IsUnconscious() && !GetGame().GetUIManager().GetMenu())
+			FC_StartView(player, player.m_FC_ClientBoard);
+
 		super.OnUpdate(timeslice);
 		if (m_FC_BlockPauseUntilRelease && !escape && !GetUApi().GetInputByID(UAUIMenu).LocalPress())
 			m_FC_BlockPauseUntilRelease = false;
 		player = PlayerBase.Cast(GetGame().GetPlayer());
 		FC_Board board;
 		if (player) board = player.m_FC_ClientBoard;
-		if (!board && m_FC_Marker) FC_StopView();
-
 		if (m_FC_ViewActive && (!board || board != m_FC_ViewBoard || !player.IsAlive() || player.IsUnconscious() || GetGame().GetUIManager().GetMenu()))
 		{
 			if (board) FC_Leave(player);
@@ -44,7 +46,7 @@ modded class MissionGameplay
 		if (!board) return;
 		if (!m_FC_ViewActive)
 		{
-			if (GetGame().GetUIManager().GetMenu())
+			if (!player.IsAlive() || player.IsUnconscious() || GetGame().GetUIManager().GetMenu())
 			{
 				FC_Leave(player);
 				return;
@@ -165,17 +167,30 @@ modded class MissionGameplay
 		m_PauseQueued = false;
 		GetGame().GetInput().ChangeGameFocus(1, INPUT_DEVICE_MOUSE);
 		GetGame().GetInput().ChangeGameFocus(1, INPUT_DEVICE_MOUSE_AXIS);
-		m_FC_LookController = player.GetInputController();
-		if (m_FC_LookController)
+		array<string> excludes = {"movement", "stances", "actions", "aiming", "optics"};
+		foreach (string exclude : excludes)
+			if (!IsInputExcludeActive(exclude))
+				m_FC_InputExcludes.Insert(exclude);
+		AddActiveInputExcludes(m_FC_InputExcludes);
+		m_FC_InputController = player.GetInputController();
+		if (m_FC_InputController)
 		{
-			m_FC_LookController.OverrideAimChangeX(HumanInputControllerOverrideType.ENABLED, 0);
-			m_FC_LookController.OverrideAimChangeY(HumanInputControllerOverrideType.ENABLED, 0);
+			m_FC_InputController.ResetFreeLookToggle();
+			FC_OverrideInput(HumanInputControllerOverrideType.ENABLED);
 		}
 		m_FC_LastClickTime = -1;
 		GetGame().GetUIManager().ShowUICursor(true);
 		m_FC_LeftWasDown = (GetMouseState(MouseState.LEFT) & 0x80000000) != 0;
 		m_FC_RightWasDown = (GetMouseState(MouseState.RIGHT) & 0x80000000) != 0;
 		m_FC_KeyWasDown = false;
+	}
+
+	void FC_OverrideInput(HumanInputControllerOverrideType mode)
+	{
+		m_FC_InputController.OverrideMovementSpeed(mode, 0);
+		m_FC_InputController.OverrideFreeLook(mode, false);
+		m_FC_InputController.OverrideAimChangeX(mode, 0);
+		m_FC_InputController.OverrideAimChangeY(mode, 0);
 	}
 
 	void FC_Leave(PlayerBase player)
@@ -198,12 +213,13 @@ modded class MissionGameplay
 		if (m_FC_ViewActive)
 		{
 			m_FC_ViewActive = false;
-			if (m_FC_LookController)
+			if (m_FC_InputController)
 			{
-				m_FC_LookController.OverrideAimChangeX(HumanInputControllerOverrideType.DISABLED, 0);
-				m_FC_LookController.OverrideAimChangeY(HumanInputControllerOverrideType.DISABLED, 0);
-				m_FC_LookController = null;
+				FC_OverrideInput(HumanInputControllerOverrideType.DISABLED);
+				m_FC_InputController = null;
 			}
+			RemoveActiveInputExcludes(m_FC_InputExcludes);
+			m_FC_InputExcludes.Clear();
 			GetGame().GetInput().ChangeGameFocus(-1, INPUT_DEVICE_MOUSE_AXIS);
 			GetGame().GetInput().ChangeGameFocus(-1, INPUT_DEVICE_MOUSE);
 			if (!GetGame().GetUIManager().GetMenu())
@@ -228,10 +244,10 @@ modded class MissionGameplay
 			{
 				float x = -0.2 + col * 0.05;
 				float z = -0.2 + row * 0.05;
-				vector a = GetGame().GetScreenPos(board.ModelToWorld(Vector(x, 0.036, z)));
-				vector b = GetGame().GetScreenPos(board.ModelToWorld(Vector(x + 0.05, 0.036, z)));
-				vector c = GetGame().GetScreenPos(board.ModelToWorld(Vector(x + 0.05, 0.036, z + 0.05)));
-				vector d = GetGame().GetScreenPos(board.ModelToWorld(Vector(x, 0.036, z + 0.05)));
+				vector a = GetGame().GetScreenPos(board.CellPoint(x, z));
+				vector b = GetGame().GetScreenPos(board.CellPoint(x + 0.05, z));
+				vector c = GetGame().GetScreenPos(board.CellPoint(x + 0.05, z + 0.05));
+				vector d = GetGame().GetScreenPos(board.CellPoint(x, z + 0.05));
 				float ab = FC_Edge(a, b, mouseX, mouseY);
 				float bc = FC_Edge(b, c, mouseX, mouseY);
 				float cd = FC_Edge(c, d, mouseX, mouseY);
@@ -255,7 +271,7 @@ modded class MissionGameplay
 		if (m_FC_Marker) GetGame().ObjectDelete(m_FC_Marker);
 		m_FC_Marker = null;
 		if (sq < 0) return;
-		m_FC_Marker = GetGame().CreateObjectEx("FC_Marker", board.CellCenter(sq), ECE_LOCAL);
+		m_FC_Marker = GetGame().CreateObjectEx("FC_Marker", board.CellCenter(sq), ECE_LOCAL | ECE_KEEPHEIGHT);
 		if (m_FC_Marker) m_FC_Marker.SetOrientation(board.GetOrientation());
 	}
 
@@ -275,9 +291,12 @@ modded class MissionGameplay
 				bit -= 32;
 			}
 			if ((bits & (1 << bit)) == 0) continue;
-			Object marker = GetGame().CreateObjectEx("FC_LegalMarker", board.CellCenter(square), ECE_LOCAL);
+			Object marker = GetGame().CreateObjectEx("FC_LegalMarker", board.CellCenter(square), ECE_LOCAL | ECE_KEEPHEIGHT);
 			if (marker)
+			{
+				marker.SetOrientation(board.GetOrientation());
 				m_FC_LegalMarkers.Insert(marker);
+			}
 		}
 	}
 

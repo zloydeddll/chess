@@ -1,6 +1,24 @@
 class FC_Kit extends ItemBase
 {
 	protected bool m_FC_Unpacked;
+	protected ref FC_Rules m_FC_SavedRules;
+
+	void FC_SetRules(FC_Rules rules) { m_FC_SavedRules = rules; }
+
+	override void OnStoreSave(ParamsWriteContext ctx)
+	{
+		super.OnStoreSave(ctx);
+		if (!m_FC_SavedRules) m_FC_SavedRules = new FC_Rules;
+		m_FC_SavedRules.Store(ctx);
+	}
+
+	override bool OnStoreLoad(ParamsReadContext ctx, int version)
+	{
+		if (!super.OnStoreLoad(ctx, version)) return false;
+		FC_Rules restored = new FC_Rules;
+		if (restored.Restore(ctx)) m_FC_SavedRules = restored;
+		return true;
+	}
 
 	override bool IsDeployable() { return true; }
 	override bool IsBasebuildingKit() { return true; }
@@ -24,6 +42,7 @@ class FC_Kit extends ItemBase
 		}
 		board.SetPosition(position);
 		board.SetOrientation(orientation);
+		board.FC_ImportRules(m_FC_SavedRules, GetHealth01("", "Health"));
 		board.RefreshPieces();
 		SetTakeable(false);
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Delete, 1, false);
@@ -133,32 +152,28 @@ modded class Hologram
 			FC_PlacementBlocked("no surface within reach");
 			return;
 		}
-		if (IsHidden() || !m_Player.CanPlaceItem(projection) || !IsPlacementPermitted())
+		if (IsHidden() || IsCollidingPlayer() || !m_Player.CanPlaceItem(projection) || !IsPlacementPermitted())
 		{
 			FC_PlacementBlocked("placement unavailable here");
 			return;
 		}
 
-		// Compare actual hit heights. Proxy hits on furniture can lack a usable face normal.
+		// Require support at the center, four edges and four corners of the board.
+		// Proxy hits on furniture can lack a usable face normal; compare their heights instead.
 		int supported;
-		for (int i = 0; i < 5; i++)
+		for (int row = -1; row <= 1; row++)
 		{
-			vector offset = "0 0 0";
-			switch (i)
+			for (int col = -1; col <= 1; col++)
 			{
-				case 1: offset = "0.12 0 0"; break;
-				case 2: offset = "-0.12 0 0"; break;
-				case 3: offset = "0 0 0.12"; break;
-				case 4: offset = "0 0 -0.12"; break;
+				vector point = projection.ModelToWorld(Vector(col * 0.205, 0, row * 0.205));
+				vector contact;
+				if (FC_Raycast(point + "0 0.11 0", point - "0 0.09 0", contact) && Math.AbsFloat(pos[1] - contact[1]) <= 0.025)
+					supported++;
 			}
-			vector point = projection.ModelToWorld(offset);
-			vector contact;
-			if (FC_Raycast(point + "0 0.11 0", point - "0 0.09 0", contact) && Math.AbsFloat(pos[1] - contact[1]) <= 0.038)
-				supported++;
 		}
-		if (supported < 3)
+		if (supported != 9)
 		{
-			FC_PlacementBlocked("surface height inconsistent under board");
+			FC_PlacementBlocked("board requires a level surface under all edges");
 			return;
 		}
 		SetIsColliding(false);
@@ -204,11 +219,13 @@ modded class Hologram
 	}
 }
 
-class FC_Piece extends ItemBase
+modded class ModItemRegisterCallbacks
 {
-	override bool CanPutInCargo(EntityAI parent) { return false; }
-	override bool CanPutIntoHands(EntityAI parent) { return false; }
-	override bool CanObstruct() { return false; }
+	override void RegisterOneHanded(DayZPlayerType pType, DayzPlayerItemBehaviorCfg pBehavior)
+	{
+		super.RegisterOneHanded(pType, pBehavior);
+		pType.AddItemInHandsProfileIK("FC_Kit", "dz/anims/workspaces/player/player_main/player_main_1h.asi", pBehavior, "dz/anims/anm/player/ik/gear/cleaning_kit_wood.anm");
+	}
 }
 
 modded class PlayerBase
@@ -236,11 +253,12 @@ class FC_Board extends ItemBase
 	protected int m_Occupied;
 
 	protected ref FC_Rules m_Rules;
-	protected ref array<FC_Piece> m_Pieces = new array<FC_Piece>;
+	protected ref array<Object> m_Pieces = new array<Object>;
 	protected ref array<int> m_Displayed = new array<int>;
 	protected PlayerBase m_White;
 	protected PlayerBase m_Black;
 	protected bool m_Finished;
+	protected float m_FC_KitHealth = 1.0;
 	protected bool m_Folding;
 	protected int m_Selected = -1;
 
@@ -259,9 +277,35 @@ class FC_Board extends ItemBase
 		SetTakeable(false);
 		SetAllowDamage(false);
 		if (!GetGame().IsServer()) return;
-		m_Rules = new FC_Rules;
+		if (!m_Rules) m_Rules = new FC_Rules;
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(RefreshPieces, 150, false);
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(CheckSeats, 500, true);
+	}
+
+	void FC_ImportRules(FC_Rules rules, float health)
+	{
+		if (!GetGame().IsServer()) return;
+		if (rules) m_Rules = rules;
+		else m_Rules = new FC_Rules;
+		m_FC_KitHealth = Math.Clamp(health, 0, 1);
+		m_Finished = m_Rules.Outcome() != FC_Rules.ONGOING;
+	}
+
+	override void OnStoreSave(ParamsWriteContext ctx)
+	{
+		super.OnStoreSave(ctx);
+		ctx.Write(m_FC_KitHealth);
+		if (!m_Rules) m_Rules = new FC_Rules;
+		m_Rules.Store(ctx);
+	}
+
+	override bool OnStoreLoad(ParamsReadContext ctx, int version)
+	{
+		if (!super.OnStoreLoad(ctx, version)) return false;
+		float health;
+		FC_Rules restored = new FC_Rules;
+		if (ctx.Read(health) && restored.Restore(ctx)) FC_ImportRules(restored, health);
+		return true;
 	}
 
 	override void EEDelete(EntityAI parent)
@@ -270,9 +314,10 @@ class FC_Board extends ItemBase
 		{
 			GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).Remove(RefreshPieces);
 			GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).Remove(CheckSeats);
+			m_Folding = true;
 			Release(m_White);
 			Release(m_Black);
-			foreach (FC_Piece piece : m_Pieces)
+			foreach (Object piece : m_Pieces)
 				if (piece) GetGame().ObjectDelete(piece);
 		}
 		super.EEDelete(parent);
@@ -281,11 +326,22 @@ class FC_Board extends ItemBase
 	override bool CanPutInCargo(EntityAI parent) { return false; }
 	override bool CanPutIntoHands(EntityAI parent) { return false; }
 
-	vector CellCenter(int sq)
+	vector CellPoint(float x, float z, float lift = 0)
+	{
+		float y = 0.034;
+		if (MemoryPointExists("fc_surface"))
+		{
+			vector surface = GetMemoryPointPos("fc_surface");
+			y = surface[1];
+		}
+		return ModelToWorld(Vector(x, y + lift, z));
+	}
+
+	vector CellCenter(int sq, float lift = 0)
 	{
 		int file = sq % 8;
 		int rank = (sq - file) / 8;
-		return ModelToWorld(Vector((file - 3.5) * 0.05, 0.036, (rank - 3.5) * 0.05));
+		return CellPoint((file - 3.5) * 0.05, (rank - 3.5) * 0.05, lift);
 	}
 
 	void RefreshPieces()
@@ -302,20 +358,18 @@ class FC_Board extends ItemBase
 			string color = "W";
 			if (p < 0) color = "B";
 			string type = "FC_" + color + Math.AbsInt(p).ToString();
-			vector position = CellCenter(sq) + "0 0.002 0";
-			FC_Piece piece = FC_Piece.Cast(GetGame().CreateObjectEx(type, position, ECE_NOPERSISTENCY_WORLD | ECE_NOLIFETIME));
+			vector position = CellCenter(sq, 0.001);
+			Object piece = GetGame().CreateObjectEx(type, position, ECE_KEEPHEIGHT | ECE_NOSURFACEALIGN | ECE_NOPERSISTENCY_WORLD | ECE_NOLIFETIME);
 			if (!piece) continue;
 			vector orientation = GetOrientation();
 			if (p < 0) orientation[0] = orientation[0] + 180;
 			piece.SetOrientation(orientation);
-			if (piece.MemoryPointExists("fc_base"))
+			piece.SetPosition(position);
+			if (piece.MemoryPointExists("fc_foot"))
 			{
-				vector foot = piece.ModelToWorld(piece.GetMemoryPointPos("fc_base"));
-				piece.SetPosition(piece.GetPosition() + position - foot);
+				vector foot = piece.ModelToWorld(piece.GetMemoryPointPos("fc_foot"));
+				piece.SetPosition(piece.GetPosition() + (position - foot));
 			}
-			else piece.SetPosition(position);
-			piece.SetAllowDamage(false);
-			piece.SetTakeable(false);
 			m_Pieces[sq] = piece;
 		}
 	}
@@ -330,7 +384,7 @@ class FC_Board extends ItemBase
 
 	bool CanSit(PlayerBase player, bool solo = false)
 	{
-		if (m_Folding || !player || player.GetItemInHands() || player.IsUnconscious()) return false;
+		if (m_Folding || !player || !player.IsAlive() || player.GetItemInHands() || player.IsUnconscious()) return false;
 		if (solo && m_Occupied != 0) return false;
 		if (!solo && m_Solo) return false;
 		int side = Approach(player);
@@ -341,15 +395,35 @@ class FC_Board extends ItemBase
 
 	bool CanFold() { return !m_Folding && m_Occupied == 0; }
 
+	void ResetGame()
+	{
+		if (!GetGame().IsServer()) return;
+		CheckSeats();
+		if (!CanFold()) return;
+		m_Rules = new FC_Rules;
+		m_Finished = false;
+		m_Selected = -1;
+		m_Solo = false;
+		m_SoloOwner = "";
+		SetSynchDirty();
+		RefreshPieces();
+	}
+
 void Fold()
 	{
+		if (!GetGame().IsServer()) return;
 		CheckSeats();
 		if (!CanFold()) return;
 		m_Folding = true;
-		if (GetGame().CreateObjectEx("FC_Kit", ModelToWorld("0 0.055 0"), ECE_CREATEPHYSICS))
-			Delete();
-		else
+		FC_Kit kit = FC_Kit.Cast(GetGame().CreateObjectEx("FC_Kit", ModelToWorld("0 0.055 0"), ECE_CREATEPHYSICS));
+		if (!kit)
+		{
 			m_Folding = false;
+			return;
+		}
+		kit.FC_SetRules(m_Rules);
+		kit.SetHealth01("", "Health", m_FC_KitHealth);
+		Delete();
 	}
 
 	void Send(PlayerBase player, int message, int value)
@@ -421,6 +495,7 @@ void Fold()
 		player.m_FC_ServerBoard = this;
 		UpdateOccupancy();
 		Send(player, ENTER, side);
+		if (m_Finished) player.MessageStatus(FC_ResultText(m_Rules.Outcome()));
 	}
 
 	void UpdateOccupancy()
@@ -455,12 +530,40 @@ void Fold()
 		SendSelection(m_White, -1);
 		SendSelection(m_Black, -1);
 		UpdateOccupancy();
-		if (m_Finished && !m_Occupied)
+		if (!m_Occupied)
+		{
+			m_Solo = false;
+			m_SoloOwner = "";
+			SetSynchDirty();
+		}
+		if (m_Finished && !m_Occupied && !m_Folding)
 		{
 			m_Rules = new FC_Rules;
 			m_Finished = false;
 			RefreshPieces();
 		}
+	}
+
+	string FC_ResultText(int outcome)
+	{
+		switch (outcome)
+		{
+			case FC_Rules.WHITE_WON: return "Шахматы: мат. Белые победили.";
+			case FC_Rules.BLACK_WON: return "Шахматы: мат. Чёрные победили.";
+			case FC_Rules.STALEMATE: return "Шахматы: пат. Ничья.";
+			case FC_Rules.REPETITION: return "Шахматы: ничья, троекратное повторение позиции.";
+			case FC_Rules.DEAD_POSITION: return "Шахматы: ничья, недостаточно материала.";
+			case FC_Rules.MOVE_LIMIT: return "Шахматы: ничья, 75 ходов без взятия или хода пешки.";
+		}
+		return "";
+	}
+
+	void FC_AnnounceResult(int outcome)
+	{
+		string message = FC_ResultText(outcome);
+		if (message == "") return;
+		if (m_White) m_White.MessageStatus(message);
+		if (m_Black) m_Black.MessageStatus(message);
 	}
 
 	void HandleClick(PlayerBase player, int sq, int promotion)
@@ -480,7 +583,9 @@ void Fold()
 		{
 			m_Selected = -1;
 			RefreshPieces();
-			m_Finished = !m_Rules.HasMove() || m_Rules.quiet >= 150;
+			int outcome = m_Rules.Outcome();
+			m_Finished = outcome != FC_Rules.ONGOING;
+			if (m_Finished) FC_AnnounceResult(outcome);
 			if (GetGame().IsMultiplayer())
 				GetGame().RPCSingleParam(this, MOVE_SOUND, new Param1<int>(sq), true);
 			else
@@ -560,6 +665,7 @@ void Fold()
 		AddAction(FC_ActionSolo);
 
 AddAction(FC_ActionFold);
+		AddAction(FC_ActionReset);
 	}
 }
 
@@ -618,6 +724,18 @@ class FC_ActionFold extends FC_ActionSit
 	}
 }
 
+class FC_ActionReset extends FC_ActionFold
+{
+	void FC_ActionReset() { m_Text = "Начать новую партию"; }
+
+	override void OnExecuteServer(ActionData action_data)
+	{
+		FC_Board board = FC_Board.Cast(action_data.m_Target.GetObject());
+		if (board && vector.Distance(board.GetPosition(), action_data.m_Player.GetPosition()) < 2.2)
+			board.ResetGame();
+	}
+}
+
 modded class ActionConstructor
 {
 	override void RegisterActions(TTypenameArray actions)
@@ -629,5 +747,6 @@ modded class ActionConstructor
 		actions.Insert(FC_ActionSolo);
 
 actions.Insert(FC_ActionFold);
+		actions.Insert(FC_ActionReset);
 	}
 }

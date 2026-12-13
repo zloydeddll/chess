@@ -129,7 +129,7 @@ class Mesh:
 def tag(name,data=b""):
     return b"\1"+name.encode()+b"\0"+pack("<I",len(data))+data
 
-def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_material=False, anchor_origin=False):
+def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_material=False, fixed_origin=False):
     points,faces=mesh.vertices,mesh.faces
     normals = []
     face_indices = []
@@ -179,33 +179,39 @@ def lod(mesh, resolution, mass=0, selection=None, memory_names=(), piece_materia
     if mass:
         data += tag("#Mass#",pack("<f",mass/len(points))*len(points))
         data += tag("#Property#",b"class\0".ljust(64,b"\0")+b"item\0".ljust(64,b"\0"))
-        if anchor_origin:
-            data += tag("#Property#",b"autocenter\0".ljust(64,b"\0")+b"0\0".ljust(64,b"\0"))
+    if fixed_origin:
+        data += tag("#Property#",b"autocenter\0".ljust(64,b"\0")+b"0\0".ljust(64,b"\0"))
     return data+tag("#EndOfFile#")+pack("<f",resolution)
 
-def save(name, mesh, collider=None, mass=0, ghost=False, inventory=False, shadow=None):
+def save(name, mesh, collider=None, mass=0, ghost=False, inventory=False, shadow=None, surface_height=None):
     sections = [lod(mesh,1,selection="camo" if ghost else None, piece_material=shadow is not None)]
     if shadow:
         sections.append(lod(shadow,10000))
-        collision = Mesh()
-        collision.box((-.013,0,-.013),(.013,.029,.013),"")
-        sections.append(lod(collision,1e13,mass=.032,selection="component01",anchor_origin=True))
+        # A symmetric Geometry LOD keeps the model origin at the foot.
+        anchor = Mesh()
+        anchor.box((-.003,-.002,-.003),(.003,.002,.003),"")
+        sections.append(lod(anchor,1e13,mass=.032,selection="component01",fixed_origin=True))
         memory = Mesh()
         memory.vertices = [(0,0,0)]
-        sections.append(lod(memory,1e15,memory_names=("fc_base",)))
+        sections.append(lod(memory,1e15,memory_names=("fc_foot",)))
     if collider:
         bounds = Mesh()
         bounds.box(*collider,"")
-        sections += [lod(bounds,1e13,mass,"component01"),lod(bounds,6e15,selection="component01")]
+        sections += [lod(bounds,1e13,mass,"component01",fixed_origin=inventory),lod(bounds,6e15,selection="component01")]
         memory = Mesh()
         memory.vertices = list(collider)
         names = ()
         if inventory:
             lo, hi = collider
             center = tuple((a + b) / 2 for a, b in zip(lo, hi))
-            inventory_view = (center[0] + .12, center[1] + .72, center[2] - .48)
+            inventory_view = (center[0] - .48, center[1] + .12, center[2] + .72)
             memory.vertices += [center, inventory_view]
             names = ("boundingbox_min", "boundingbox_max", "ce_center", "invView")
+        elif surface_height is not None:
+            memory.vertices = []
+        if surface_height is not None:
+            memory.vertices.append((0, surface_height, 0))
+            names += ("fc_surface",)
         sections += [lod(memory,1e15,memory_names=names)]
     (output/(name+".p3d")).write_bytes(b"MLOD"+pack("<II",257,len(sections))+b"".join(sections))
 
@@ -324,8 +330,10 @@ def save_legal_marker():
 
 def save_kit():
     mesh = board_mesh(True)
-    mesh.vertices = [(x * .74, y * .74, z * .74) for x, y, z in mesh.vertices]
-    collider = ((-.167, -.020, -.089), (.167, .021, .086))
+    # Match the cleaning kit's held axes: long side along Y, broad face normal along Z.
+    mesh.vertices = [(z * .65 + .0035, x * .65 + .0045, y * .90 + .00175) for x, y, z in mesh.vertices]
+    axes = tuple(zip(*mesh.vertices))
+    collider = (tuple(min(axis) for axis in axes), tuple(max(axis) for axis in axes))
     save("kit", mesh, collider, .9, inventory=True)
 
 if __name__ == "__main__":
@@ -334,7 +342,7 @@ if __name__ == "__main__":
     images = [tga(name,512 if name in ("board","half","walnut") else (256 if name in ("ivory","ebony") else 128),palette[name]) for name in materials]
     save_kit()
     bounds=((-0.225,0,-.225),(.225,.034,.225))
-    save("board",board_mesh(),bounds,.9)
+    save("board",board_mesh(),bounds,.9,surface_height=bounds[1][1])
     save("projection",board_mesh(),bounds,.9,True)
     save_pieces()
     images.append(contact_map())
