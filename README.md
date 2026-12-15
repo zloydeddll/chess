@@ -33,3 +33,12 @@
 Готовые PAA лежат в `FieldChess/data`. Доска, сложенный футляр и ореховое дерево используют карты **512×512**. Текстуры фигур — **256×256**, текстуры латуни, подсветки и контактных теней — **128×128**. После правок TGA в `source/textures` запустите `tools/convert_textures.bat`, затем `tools/copy_to_p.bat` и Pack. Без правок TGA шаг конвертации пропускается.
 
 Укажите `workshop/preview.jpg` (**1024×1024**) как Preview Image в DayZ Publisher.
+
+## Команда проекта
+
+<img src=".github/alex-avatar.png" width="56" alt="Аватар Alex: синий робот" align="left">
+
+**[ZloyDed.dll](https://github.com/zloydeddll)** — владелец проекта.  
+**Alex** — ИИ-помощник OpenAI.
+
+<br clear="all">
